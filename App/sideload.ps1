@@ -750,41 +750,42 @@ function Write-GuidedInstructions {
     $effective = Get-EffectiveEntry $Entry
     $source = Get-Prop $effective 'source'
     $url = Get-Prop $source 'guideUrl'
-    if ($url) { Write-Host "    Customer download: $url" -ForegroundColor Cyan }
-    Write-Host '    Download the licensed package and generate its portable ZIP with the vendor tool.' -ForegroundColor Gray
+    if ($url) { Write-Host "    Download page: $url" -ForegroundColor Cyan }
     $action = if ($InstallRecipe) { "install $InstallRecipe" } else { "update $($Entry.id)" }
-    Write-Host "    Then run: $script:CommandName $action -Package <portable.zip> [-PackageVersion <version>]" -ForegroundColor Gray
-    Write-Host '    A release in the changelog does not guarantee your license includes it.' -ForegroundColor DarkGray
+    Write-Host "    To import a portable package: $script:CommandName $action -Package <path> [-PackageVersion <version>]" -ForegroundColor Gray
 }
 
 function Get-GuidedPackage {
-    param($Entry, [string]$AppDir, [string]$PackagePath, [string]$Version, [string]$StagingDir)
-    if (-not $PackagePath) { throw 'Pass -Package <generated portable ZIP>.' }
+    param($Entry, [string]$AppDir, [string]$PackagePath, [string]$Version, [string]$StagingDir, [string]$SevenZip)
+    if (-not $PackagePath) { throw 'Pass -Package <path>.' }
     if ($Version -and $Version -notmatch '^\d+(\.\d+)+$') { throw 'PackageVersion must be a numeric dotted version.' }
     $path = (Get-Item -LiteralPath $PackagePath -ErrorAction Stop).FullName
-    if ([IO.Path]::GetExtension($path) -ne '.zip') { throw 'The guided import requires a generated portable ZIP.' }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Pass a package file to -Package.' }
     if ($path.StartsWith(([IO.Path]::GetFullPath($AppDir).TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The package must be outside the app folder being replaced.'
     }
 
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($path, $StagingDir)
-    $payload = Resolve-PayloadRoot -Dir $StagingDir
+    $extracted = Expand-Package -ArchivePath $path -DestinationDir $StagingDir -SevenZip $SevenZip -StrictExtraction
+    $payload = Resolve-PayloadRoot -Dir $extracted
+    $exe = Get-Prop $Entry 'exe'
     $required = [string](Get-Prop (Get-Prop $Entry 'source') 'requiredFiles' '')
-    foreach ($file in ($required -split '\|' | Where-Object { $_ })) {
-        if (-not (Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
-            throw "The generated portable package is missing '$file' in its payload root."
+    $files = @(@($exe) + ($required -split '\|') | Where-Object { $_ } | Select-Object -Unique)
+    if ($files.Count -eq 0) { throw 'A guided package needs an exe or source.requiredFiles to identify its payload.' }
+    $rootPrefix = [IO.Path]::GetFullPath($payload).TrimEnd('\') + '\'
+    foreach ($file in $files) {
+        $target = [IO.Path]::GetFullPath((Join-Path $payload $file))
+        if ([IO.Path]::IsPathRooted($file) -or -not $target.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected file '$file' must be relative to the payload root."
+        }
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "The package is missing '$file' in its payload root."
         }
     }
 
     $versionSource = 'provided by you'
     if (-not $Version) {
-        $exe = Get-Prop $Entry 'exe'
         if ($exe) {
-            $exePath = Join-Path $payload $exe
-            if (Test-Path -LiteralPath $exePath -PathType Leaf) {
-                $Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath).ProductVersion
-            }
+            $Version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $payload $exe)).ProductVersion
         }
         if ($Version -notmatch '^\d+(\.\d+)+$') { throw 'No numeric product version found. Supply -PackageVersion <version>.' }
         $versionSource = 'executable product version'
@@ -819,19 +820,18 @@ function Invoke-GuidedPackageInstall {
     $replaceExisting = $IsUpdate -and (Test-Path -LiteralPath $appDir -PathType Container)
     $stagingDir = Join-Path ([IO.Path]::GetTempPath()) ('sideload-guided-' + [guid]::NewGuid())
     try {
-        $prepared = Get-GuidedPackage -Entry $effective -AppDir $appDir -PackagePath $PackagePath -Version $Version -StagingDir $stagingDir
+        $sevenZip = Find-SevenZip -PortableAppsRoot $Root -SearchPaths $sevenZipPaths
+        $prepared = Get-GuidedPackage -Entry $effective -AppDir $appDir -PackagePath $PackagePath -Version $Version -StagingDir $stagingDir -SevenZip $sevenZip
         Write-Host "    package  $($prepared.Path)"
         Write-Host "    version  $($prepared.Version) ($($prepared.VersionSource))"
-        Write-Host '    The package and license entitlement have not been independently verified.' -ForegroundColor Yellow
         Write-PreserveSummary -Entry $Entry -Upstream $prepared
         if ($replaceExisting) {
             Write-LostPreserveWarning -Entry $Entry -Upstream $prepared -AppDir $appDir
             $backupNotice = if ($NoBackup) { 'no backup will be made' } else { 'the backup contains the old folder' }
             Write-Host "    All other existing app-folder files will be replaced; $backupNotice." -ForegroundColor Yellow
-            Write-Host '    Check the preserve list includes your plugins and any other personal files.' -ForegroundColor Yellow
         }
         if ($DryRun) { Write-Host '    -DryRun: nothing installed.' -ForegroundColor DarkGray; return $null }
-        if (-not (Confirm-Action 'Install this generated portable package?')) { return $null }
+        if (-not (Confirm-Action "Install this package for $($Entry.id)?")) { return $null }
         if ($replaceExisting) {
             $process = Get-AppProcessName -Entry $effective -AppDir $appDir
             if (-not (Wait-AppClosed -ProcessName $process -Label $Entry.id)) { return $null }
@@ -1714,7 +1714,7 @@ function Invoke-Help {
     Write-Host ''
     Write-Host '    Options: -DryRun -Yes -AddToPath -Remove -Path <dir> -KeepData -NoBackup -Refresh -Bucket <b> -Id <folder>' -ForegroundColor DarkGray
     Write-Host '             -WatchUrl <page> -VersionPattern <regex> -Preserve a,b -DisplayName <s> -SelfManaged' -ForegroundColor DarkGray
-    Write-Host '             -Package <portable.zip> [-PackageVersion <version>] (guided sources)' -ForegroundColor DarkGray
+    Write-Host '             -Package <path> [-PackageVersion <version>] (guided sources)' -ForegroundColor DarkGray
     Write-Host '             -PortableAppsRoot <path> -DataDir <path> -TimeoutSec <n> -StaleDays <n>' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '    Recipes and your settings:' -ForegroundColor White

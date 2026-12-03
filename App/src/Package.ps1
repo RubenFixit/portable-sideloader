@@ -107,7 +107,8 @@ function Expand-Package {
     param(
         [Parameter(Mandatory)][string]$ArchivePath,
         [Parameter(Mandatory)][string]$DestinationDir,
-        [string]$SevenZip
+        [string]$SevenZip,
+        [switch]$StrictExtraction
     )
 
     if (Test-Path -LiteralPath $DestinationDir) {
@@ -138,6 +139,7 @@ function Expand-Package {
             $lastProgress = [long]0
             $root = ([IO.Path]::GetFullPath($DestinationDir)).TrimEnd('\') + '\'
 
+            $fileMode = if ($StrictExtraction) { [IO.FileMode]::CreateNew } else { [IO.FileMode]::Create }
             foreach ($entry in $entries) {
                 $target = [IO.Path]::GetFullPath((Join-Path $DestinationDir $entry.FullName))
                 if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
@@ -150,11 +152,11 @@ function Expand-Package {
 
                 $parent = Split-Path -Parent $target
                 if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-                $input = $entry.Open()
-                $output = [IO.File]::Open($target, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                $entryStream = $entry.Open()
+                $output = [IO.File]::Open($target, $fileMode, [IO.FileAccess]::Write, [IO.FileShare]::None)
                 try {
                     $buffer = New-Object byte[] 1048576
-                    while (($read = $input.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    while (($read = $entryStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                         $output.Write($buffer, 0, $read)
                         $done += $read
                         if ($timer.ElapsedMilliseconds - $lastProgress -ge 150) {
@@ -165,7 +167,7 @@ function Expand-Package {
                     }
                 } finally {
                     $output.Dispose()
-                    $input.Dispose()
+                    $entryStream.Dispose()
                 }
             }
             $timer.Stop()
@@ -173,7 +175,7 @@ function Expand-Package {
             Complete-TransferProgress -Activity 'Extracting package'
             return $DestinationDir
         } catch {
-            if ($zip) { $zip.Dispose() }
+            if ($StrictExtraction) { throw }
             Write-Verbose "ZIP extraction failed ($($_.Exception.Message)); falling back to 7-Zip."
         } finally {
             if ($zip) { $zip.Dispose() }
@@ -204,7 +206,7 @@ function Expand-Package {
     if ($LASTEXITCODE -ne 0) {
         # Not an archive - treat the download as the payload itself.
         $produced = @(Get-ChildItem -LiteralPath $DestinationDir -Force -ErrorAction SilentlyContinue)
-        if ($produced.Count -eq 0) {
+        if (-not $StrictExtraction -and $produced.Count -eq 0) {
             Write-Verbose "7-Zip could not open the file; treating it as a single-file payload."
             Copy-Item -LiteralPath $ArchivePath -Destination $DestinationDir -Force
             return $DestinationDir

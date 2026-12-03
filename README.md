@@ -388,7 +388,7 @@ gets distributed to other people, Mark-of-the-Web and ExecutionPolicy friction o
 | `scoop` | A bucket manifest's raw URL | Reads `version`, `url`, `hash`, `persist`. Community-maintained `checkver`/`autoupdate` keeps it current. No Scoop installation required — it's just a public JSON file. |
 | `github` | `api.github.com/repos/<owner>/<repo>/releases/latest` | `assetPattern` picks the Windows asset; `prerelease: true` follows pre-releases. |
 | `url` | A watch page + `versionPattern`, and a `urlTemplate` | Takes the **highest** version on the page, not the first — vendor pages routinely list the newest release below a banner or changelog. |
-| `guided` | A watch page and customer download page | Reports releases, then imports a portable ZIP supplied by the user; never downloads a package automatically. |
+| `guided` | A watch page and customer download page | Reports releases, then imports a portable package supplied by the user; never downloads a package automatically. |
 | `todo` | — | No rule written yet; reported so it stays visible. |
 
 Harvesting Scoop's manifests rather than installing Scoop is intentional: it borrows the
@@ -397,7 +397,7 @@ copyable to a USB stick.
 
 ## Guided installs and updates
 
-Run `install <recipe>` to see how to obtain the portable package. After you have the ZIP,
+Run `install <recipe>` to see how to obtain the portable package. After you have the file,
 pass its path to the install or update command. For app-specific instructions, see the
 [recipes README](App/recipes/README.md).
 
@@ -406,8 +406,13 @@ pass its path to the install or update command. For app-specific instructions, s
 .\sideload.ps1 update <app-id> -Package 'C:\Downloads\portable.zip'
 ```
 
+Supply a standalone portable EXE or an archive containing the portable program. A standalone EXE
+keeps its filename. ZIP files extract directly, and other archives such as `.7z` use 7-Zip. If the
+download is an installer or generator, use the portable output specified by the recipe. Both preview
+and install check for the configured executable and any required files under the same payload root.
+
 The importer reads the product version from the packaged executable. If it has no usable version,
-supply `-PackageVersion <version>`. Use `-DryRun` to check the ZIP and preview the import.
+supply `-PackageVersion <version>`. Use `-DryRun` to check the package and preview the import.
 A regular update checks the watch page and reports newer releases. For licensed packages, check
 your entitlement with the vendor. An explicit import works for a held app. It backs up the existing
 folder unless you pass `-NoBackup` and keeps the paths in your effective preserve list.
@@ -547,7 +552,7 @@ overwrite path if that app is already managed but has no baseline.
 
 1. Resolve the upstream version, download URL, and SHA256.
 2. Download to `cache/`, then **verify the hash** — a mismatch discards the file and aborts.
-3. Extract to `cache/staging/` (`Expand-Archive` for zips, 7-Zip otherwise).
+3. Stage the payload in `cache/staging/`: copy standalone EXEs, extract ZIPs, or use 7-Zip for other archives.
 4. Copy the whole app folder to `backups/<id>/<timestamp>/` unless `-NoBackup`.
 5. Move the preserved paths aside, delete the old payload, move the new one in, restore them.
 6. Write `.sideload.json`.
@@ -592,7 +597,7 @@ of how the code is organized. Keeping everything behind one script costs nothing
 
 ### 7-Zip
 
-7-Zip is needed for `.7z` payloads and installer-exe extraction. Search locations are configurable
+7-Zip handles `.7z` and other supported archive formats. Search locations are configurable
 in `settings.sevenZipPaths`; the default list covers `PATH`, `Program Files`, and
 `<root>\7-ZipPortable` — add that last one to your stick if you want extraction to work on any
 machine.
