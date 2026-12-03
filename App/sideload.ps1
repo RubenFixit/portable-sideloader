@@ -11,6 +11,8 @@
       install <name>          Add an app and install it into the PortableApps folder.
       path <app>              Add or remove app directories from user PATH.
       update [app]            Check for updates and apply them, prompting per app.
+      recipe <app> [recipe]   Apply a recipe's recommended portable setup to an installed app.
+      export <app> [recipe]   Save an app's settings as a recipe in Data\recipes\.
       self-update             Check and stage portable-sideloader itself (launcher preflight).
       bump <app> [version]    Record a version in .sideload.json without installing anything.
       remove <app>            Uninstall an app and stop managing it.
@@ -34,7 +36,7 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('ls', 'list', 'search', 'show', 'explain', 'add', 'install', 'path', 'update', 'self-update', 'remove',
-                 'categorize', 'hold', 'unhold', 'bump', 'restore', 'help')]
+                 'categorize', 'hold', 'unhold', 'bump', 'restore', 'recipe', 'export', 'help')]
     [string]   $Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -90,6 +92,7 @@ $ProgressPreference    = 'Continue'
 . (Join-Path $PSScriptRoot 'src\Infer.ps1')
 . (Join-Path $PSScriptRoot 'src\PlatformMenu.ps1')
 . (Join-Path $PSScriptRoot 'src\Path.ps1')
+. (Join-Path $PSScriptRoot 'src\Recipe.ps1')
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
@@ -99,6 +102,8 @@ if (-not $script:CommandName) { $script:CommandName = '.\sideload.ps1' }
 if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
 if (-not $LocalConfigPath) { $LocalConfigPath = Join-Path $DataDir 'config.local.json' }
 if (-not $ManifestPath)    { $ManifestPath    = Join-Path $DataDir 'apps.json' }
+$script:ShippedRecipeDir = Join-Path $PSScriptRoot 'recipes'
+$script:PrivateRecipeDir = Join-Path $DataDir 'recipes'
 
 $script:Cfg = Get-Config -Path $ConfigPath -LocalPath $LocalConfigPath
 Set-ProviderConfig -Config $script:Cfg
@@ -215,6 +220,7 @@ function Get-AppFolder {
 function Get-AppRow {
     param($Entry, [string]$Root, [switch]$Online)
 
+    $Entry  = Get-EffectiveEntry $Entry
     $id     = $Entry.id
     $name   = Get-Prop $Entry 'name' $id
     $appDir = Get-AppFolder -Entry $Entry -Root $Root
@@ -307,7 +313,10 @@ function Write-Row {
 function Get-PreserveList {
     # The unary comma is load-bearing: PowerShell unrolls a one-element array on return, which
     # would hand the caller a bare string and break .Count under Set-StrictMode.
+    # Precedence: the apps.json entry, then its recipe (merged in by Get-EffectiveEntry), then the
+    # upstream's own list, such as a Scoop manifest's persist.
     param($Entry, $Upstream)
+    $Entry = Get-EffectiveEntry $Entry
     $explicit = @(Get-Prop $Entry 'preserve' $null) | Where-Object { $_ }
     if (@($explicit).Count -gt 0) { return , ([string[]]@($explicit)) }
     if ($Upstream) {
@@ -324,6 +333,7 @@ function Invoke-AppInstall {
     #>
     param($Entry, $Upstream, [string]$Root, [switch]$IsUpdate)
 
+    $Entry  = Get-EffectiveEntry $Entry
     $id     = $Entry.id
     $appDir = Get-AppFolder -Entry $Entry -Root $Root
 
@@ -377,8 +387,24 @@ function Invoke-AppInstall {
 
     if ($IsUpdate) { Write-Host '    updating program files...' -ForegroundColor DarkGray }
     $kept = Install-Payload -PayloadDir $payload -AppDir $appDir -Preserve $preserve
+
+    # Some apps only switch to portable mode when their data folder exists, so a fresh install
+    # creates missing preserved folders. Entries with an extension are skipped: manifests also
+    # persist files such as config.xml, and a folder by that name would break the app. Updates
+    # never create them, so an existing install keeps whatever data location it already uses.
+    if (-not $IsUpdate) {
+        foreach ($rel in $preserve) {
+            if ([IO.Path]::GetExtension($rel)) { continue }
+            $dataPath = Join-Path $appDir $rel
+            if (-not (Test-Path -LiteralPath $dataPath)) {
+                New-Item -ItemType Directory -Path $dataPath -Force | Out-Null
+                Write-Host "    created data folder: $rel" -ForegroundColor DarkGray
+            }
+        }
+    }
+
     Set-SideloadMarker -AppDir $appDir -Id $id -Version $Upstream.Version `
-        -Provider (Get-Prop $Entry 'provider') -Url $Upstream.Url -Sha256 $Upstream.Hash
+        -Provider (Get-Prop $Entry 'provider') -Url $Upstream.Url -Sha256 $Upstream.Hash -Preserve $preserve
 
     Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -447,6 +473,22 @@ function Invoke-Ls {
 function Invoke-Search {
     if (-not $Name) { throw "search needs a term, e.g. $script:CommandName search slicer" }
     $term  = $Name[0]
+
+    # Recipes come first: they carry a vetted portable setup, which a bare manifest doesn't.
+    $recipes = Get-AllRecipes
+    $recipeHits = @($recipes.Keys | Sort-Object | ForEach-Object { $recipes[$_] } | Where-Object {
+        $_.Key -like "*$term*" -or (Get-Prop $_.Data 'name' '') -like "*$term*"
+    })
+    if ($recipeHits.Count -gt 0 -and -not $Bucket) {
+        Write-Head "$($recipeHits.Count) recipe(s) for '$term'"
+        foreach ($r in $recipeHits) {
+            Write-Host ("  {0}  " -f $r.Key.PadRight(38)) -NoNewline
+            Write-Host "recipe ($($r.Origin))" -ForegroundColor Green
+        }
+        Write-Host ''
+        Write-Host "  a recipe installs with a recommended portable setup: $script:CommandName install $($recipeHits[0].Key)" -ForegroundColor DarkGray
+    }
+
     $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
                  -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
     $hits  = Find-BucketManifest -Index $index -Term $term -Bucket $Bucket
@@ -478,16 +520,24 @@ function Invoke-Show {
         $row = Get-AppRow -Entry $entry -Root $Root -Online
         Write-Head $row.Name
 
+        $recipe = Get-LinkedRecipe -Entry $entry
+        $keeps = (Get-PreserveList -Entry $entry -Upstream $row.Upstream) -join ', '
+        $keepsFrom = Get-SettingOrigin -Entry $entry -Field 'preserve'
+        if (-not $keepsFrom -and $keeps) { $keepsFrom = 'upstream persist' }
+
         $pairs = [ordered]@{
             'Id'        = $row.App
             'Folder'    = $row.AppDir
+            'Recipe'    = if ($recipe) { "$($recipe.Key)  [$($recipe.Origin)]" }
+                          elseif (Get-Prop $entry 'recipe') { "$(Get-Prop $entry 'recipe')  [missing]" }
+                          else { '(none)' }
             'Installed' = "$(if ($row.Installed) { $row.Installed } else { '(unknown)' })  [$($row.InstalledFrom)]"
             'Upstream'  = "$(if ($row.Latest) { $row.Latest } else { '(unresolved)' })  [$($row.Upstream.Origin)]"
             'Status'    = $row.Status
             'Provider'  = $row.Provider
             'Download'  = if ($row.Upstream.Url) { $row.Upstream.Url } else { '(none)' }
             'SHA256'    = if ($row.Upstream.Hash) { $row.Upstream.Hash } else { '(not published)' }
-            'Preserves' = (Get-PreserveList -Entry $entry -Upstream $row.Upstream) -join ', '
+            'Preserves' = if ($keeps) { "$keeps  [$keepsFrom]" } else { '(nothing)' }
         }
         foreach ($k in $pairs.Keys) {
             Write-Host ("    {0}  " -f $k.PadRight(11)) -NoNewline -ForegroundColor DarkGray
@@ -500,6 +550,13 @@ function Invoke-Show {
         if ($row.Notes) {
             Write-Host ''
             Write-Host "    $($row.Notes)" -ForegroundColor DarkGray
+        }
+        if (-not (Get-Prop $entry 'recipe') -and -not (Test-SelfEntry $entry)) {
+            $available = Find-RecipeForEntry -Entry $entry
+            if ($available) {
+                Write-Host ''
+                Write-Host "    a recommended portable setup is available: $script:CommandName recipe $($row.App)" -ForegroundColor Cyan
+            }
         }
         Write-Host ''
     }
@@ -658,6 +715,78 @@ function Invoke-InstallFromUrl {
     Write-Host ''
 }
 
+function Write-PreserveSummary {
+    <#
+        Says what an install will keep across updates, and where that rule came from. Scoop's
+        persist list describes a Scoop install, so it's reported as something to check.
+    #>
+    param($Entry, $Upstream)
+    # No @() wrap - Get-PreserveList already returns an array, and re-wrapping would nest it.
+    $keep = Get-PreserveList -Entry $Entry -Upstream $Upstream
+    $origin = Get-SettingOrigin -Entry $Entry -Field 'preserve'
+    if ($keep.Count -eq 0 -and (Get-LinkedRecipe -Entry $Entry)) {
+        Write-Host '    keeps nothing across updates; its recipe has nothing to keep in the app folder.'
+    } elseif ($keep.Count -eq 0) {
+        Write-Host '    keeps nothing across updates. If the app stores settings in its folder, pass -Preserve <folder>.' -ForegroundColor Yellow
+    } elseif ($origin -eq 'apps.json') {
+        Write-Host "    keeps  $($keep -join ', ')  (from -Preserve)"
+    } elseif ($origin) {
+        Write-Host "    keeps  $($keep -join ', ')  (from the $origin)"
+    } else {
+        Write-Host "    keeps  $($keep -join ', ')  (from the Scoop manifest's persist list)"
+        Write-Host '    that list describes a Scoop install; check it covers where the app keeps its settings.' -ForegroundColor DarkGray
+    }
+}
+
+function Invoke-InstallFromRecipe {
+    param($Manifest, [string]$Root, $Recipe)
+
+    $display = Get-Prop $Recipe.Data 'name' $Recipe.Key
+    $appId = if ($Id) { $Id } else { $display -replace '[^A-Za-z0-9._-]', '' }
+    if (-not $appId) { $appId = $Recipe.Key }
+    if (Get-ManagedApp -Manifest $Manifest -Id $appId) {
+        throw "'$appId' is already managed. To give it this recipe's setup, run: $script:CommandName recipe $appId $($Recipe.Key)"
+    }
+
+    # The entry keeps only the link and the user's own overrides; the recipe supplies the rest.
+    $entry = [pscustomobject]@{ id = $appId; recipe = $Recipe.Key }
+    if ($DisplayName) { $entry | Add-Member -NotePropertyName 'name' -NotePropertyValue $DisplayName }
+    if ($Category)    { $entry | Add-Member -NotePropertyName 'category' -NotePropertyValue $Category }
+    if ($SelfManaged) { $entry | Add-Member -NotePropertyName 'selfManaged' -NotePropertyValue $true }
+    if ($Preserve)    { $entry | Add-Member -NotePropertyName 'preserve' -NotePropertyValue ([string[]]$Preserve) }
+
+    $effective = Get-EffectiveEntry $entry
+    $up = Resolve-Upstream -Entry $effective
+    if (-not $up.Version) { throw "Could not resolve a version for recipe '$($Recipe.Key)': $($up.Error)" }
+
+    Write-Head "install $appId $($up.Version)"
+    Write-Host "    recipe $($Recipe.Key)  ($($Recipe.Origin))"
+    Write-Host "    from  $($up.Origin)"
+    Write-Host "    into  $(Join-Path $Root $appId)"
+    Write-Host "    url   $($up.Url)" -ForegroundColor DarkGray
+    Write-PreserveSummary -Entry $entry -Upstream $up
+    Write-Host ''
+
+    if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
+    if (-not (Confirm-Action 'Proceed?' -DefaultYes)) { return }
+
+    $result = Invoke-AppInstall -Entry $entry -Upstream $up -Root $Root
+    $null = Add-ManagedApp -Manifest $Manifest -Entry $entry
+    Save-AppManifest -Manifest $Manifest -Path $ManifestPath
+
+    Write-Host ''
+    Write-Host "    installed $appId $($result.Version)" -ForegroundColor Green
+    Write-Host "    registered in $ManifestPath" -ForegroundColor DarkGray
+
+    # A fresh install starts with empty data folders. Offer to bring in settings from a normal
+    # install before the first launch.
+    $null = Invoke-PendingMigrations -Entry $entry -Recipe $Recipe -Root $Root
+
+    try { Add-AppExecutableToPath -Entry $effective -Root $Root -Prompt }
+    catch { Write-Warning "Could not add $appId to PATH: $($_.Exception.Message)" }
+    Write-Host ''
+}
+
 function Invoke-Install {
     param($Manifest, [string]$Root)
     if (-not $Name) { throw "install needs a name or URL, e.g. $script:CommandName install orcaslicer" }
@@ -665,6 +794,13 @@ function Invoke-Install {
 
     if ($term -match '^https?://') {
         Invoke-InstallFromUrl -Manifest $Manifest -Root $Root -Url $term
+        return
+    }
+
+    # A recipe with this exact name wins over bucket search, unless -Bucket asks for a bucket.
+    $recipe = if (-not $Bucket) { Get-Recipe -Name $term } else { $null }
+    if ($recipe) {
+        Invoke-InstallFromRecipe -Manifest $Manifest -Root $Root -Recipe $recipe
         return
     }
 
@@ -721,6 +857,7 @@ function Invoke-Install {
     }
     if ($Category) { $entry | Add-Member -NotePropertyName 'category' -NotePropertyValue $Category }
     if ($SelfManaged) { $entry | Add-Member -NotePropertyName 'selfManaged' -NotePropertyValue $true }
+    if ($Preserve) { $entry | Add-Member -NotePropertyName 'preserve' -NotePropertyValue ([string[]]$Preserve) }
 
     $up = Resolve-Upstream -Entry $entry
     if (-not $up.Version) { throw "Could not resolve a version for '$($chosen.Name)': $($up.Error)" }
@@ -729,6 +866,7 @@ function Invoke-Install {
     Write-Host "    from  $($up.Origin)"
     Write-Host "    into  $(Join-Path $Root $appId)"
     Write-Host "    url   $($up.Url)" -ForegroundColor DarkGray
+    Write-PreserveSummary -Entry $entry -Upstream $up
     Write-Host ''
 
     if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
@@ -755,6 +893,7 @@ function Invoke-Path {
         if (-not $entry) {
             $entry = [pscustomobject]@{ id = $id; name = $id; provider = 'portableapps' }
         }
+        $entry = Get-EffectiveEntry $entry
         Write-Head "path $id"
         if ($Remove) {
             Remove-AppPathEntries -Entry $entry -Root $Root -Paths $Path
@@ -771,6 +910,29 @@ function Invoke-Update {
     $entries = @($Manifest.apps)
     if ($Name) { $entries = @($entries | Where-Object { $Name -contains $_.id }) }
     if ($entries.Count -eq 0) { throw 'No matching apps.' }
+
+    # Recipes first, so an app that takes one is checked with its new settings. Apps that don't
+    # follow a recipe are offered a matching one; apps that do get any migration still pending.
+    $offered = $false
+    foreach ($e in $entries) {
+        if (Test-SelfEntry $e) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $e.id))) { continue }
+        $linked = Get-LinkedRecipe -Entry $e
+        if ($linked) {
+            if (@(Get-PendingMigrations -Recipe $linked -AppDir (Join-Path $Root $e.id) -Id $e.id).Count -gt 0) {
+                if (-not $offered) { Write-Head 'recommended portable setups'; $offered = $true }
+                $null = Invoke-PendingMigrations -Entry $e -Recipe $linked -Root $Root
+            }
+            continue
+        }
+        if (Get-Prop $e 'recipe') { continue }   # follows a recipe that's missing; already warned
+        $match = Find-RecipeForEntry -Entry $e
+        if ($match) {
+            if (-not $offered) { Write-Head 'recommended portable setups'; $offered = $true }
+            $null = Invoke-RecipeOffer -Manifest $Manifest -Entry $e -Recipe $match -Root $Root
+        }
+    }
+    if ($offered) { Write-Host '' }
 
     Write-Head "checking $($entries.Count) app(s) against upstream"
 
@@ -898,6 +1060,13 @@ function Invoke-Update {
         $isBaselineOverwrite = $r.Status -eq 'NoBaseline'
         $isMissingReinstall = $r.Status -eq 'MissingFolder'
         Write-Host "  $($r.App)  $($r.Installed) -> $($r.Latest)" -ForegroundColor Yellow
+        if (-not $isMissingReinstall) {
+            $lost = @(Get-LostPreservePaths -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App) -Upstream $r.Upstream -AppDir $r.AppDir)
+            if ($lost.Count -gt 0) {
+                Write-Host "    ! no longer kept across updates: $($lost -join ', ')" -ForegroundColor Yellow
+                Write-Host '      updating will replace them with the new version''s files; the pre-update backup keeps a copy.' -ForegroundColor DarkGray
+            }
+        }
         $prompt = if ($isMissingReinstall) {
             "Reinstall missing $($r.App)?"
         } elseif ($isBaselineOverwrite) {
@@ -974,8 +1143,9 @@ function Invoke-Bump {
 
     $prevUrl = if ($marker) { Get-Prop $marker 'url' } else { $null }
     $prevSha = if ($marker) { Get-Prop $marker 'sha256' } else { $null }
+    $prevKeep = if ($marker) { [string[]]@(Get-Prop $marker 'preserve' @()) } else { [string[]]@() }
     Set-SideloadMarker -AppDir $appDir -Id $id -Version $version `
-        -Provider (Get-Prop $entry 'provider') -Url $prevUrl -Sha256 $prevSha
+        -Provider (Get-Prop (Get-EffectiveEntry $entry) 'provider') -Url $prevUrl -Sha256 $prevSha -Preserve $prevKeep
 
     Write-Host "    recorded $id as $version in $(Join-Path $appDir '.sideload.json')" -ForegroundColor Green
     Write-Host ''
@@ -1098,7 +1268,7 @@ function Invoke-Categorize {
         foreach ($entry in $entries) {
             # Any of the app's executables may be the one that was categorised; take whichever
             # the Platform actually has an entry for.
-            $keys = @(Get-AppMenuKeys -Root $Root -Id $entry.id -Name (Get-Prop $entry 'name' $entry.id))
+            $keys = @(Get-AppMenuKeys -Root $Root -Id $entry.id -Name (Get-Prop (Get-EffectiveEntry $entry) 'name' $entry.id))
             $key  = $keys | Where-Object { $current.ContainsKey($_) } | Select-Object -First 1
             if ($key -and $current.ContainsKey($key)) {
                 Write-Host ("  {0,-26} {1}" -f $entry.id, $current[$key]) -ForegroundColor Gray
@@ -1124,7 +1294,8 @@ function Invoke-Categorize {
 
     $valid = @(Get-Prop $script:Cfg 'categories')
     $wanted = @{}
-    foreach ($entry in $entries) {
+    foreach ($raw in $entries) {
+        $entry = Get-EffectiveEntry $raw
         $cat = Get-Prop $entry 'category'
         if (-not $cat) { continue }
         if ($valid.Count -gt 0 -and $valid -notcontains $cat) {
@@ -1267,6 +1438,113 @@ function Invoke-Restore {
     Write-Host ''
 }
 
+function Invoke-Recipe {
+    <#
+        Applies a recipe's recommended portable setup to an installed app: the same offer `update`
+        makes, without waiting for an update. For an app that already follows a recipe, runs any
+        migration still pending.
+    #>
+    param($Manifest, [string]$Root)
+    if (-not $Name) { throw "recipe needs an app id, e.g. $script:CommandName recipe OrcaSlicer" }
+
+    $id = $Name[0]
+    $entry = Get-ManagedApp -Manifest $Manifest -Id $id
+    if (-not $entry) { throw "'$id' is not managed. Try: $script:CommandName ls" }
+    if (Test-SelfEntry $entry) { throw "'$id' is portable-sideloader itself; recipes don't apply to it." }
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $id))) {
+        throw "'$id' folder not found: $(Join-Path $Root $id). Run '$script:CommandName update $id' to reinstall it first."
+    }
+
+    Write-Head "recipe $id"
+    $linked = Get-Prop $entry 'recipe'
+    if ($linked) {
+        $recipe = Get-LinkedRecipe -Entry $entry
+        if (-not $recipe) { throw "'$id' follows recipe '$linked', which no longer exists." }
+        Write-Host "  $id already follows the recipe '$($recipe.Key)'."
+        $pending = @(Get-PendingMigrations -Recipe $recipe -AppDir (Join-Path $Root $id) -Id $id)
+        if ($pending.Count -eq 0) {
+            Write-Host '  Nothing left to do.' -ForegroundColor DarkGray
+        } else {
+            $null = Invoke-PendingMigrations -Entry $entry -Recipe $recipe -Root $Root
+        }
+        Write-Host ''
+        return
+    }
+
+    $recipe = if ($Name.Count -gt 1) {
+        $named = Get-Recipe -Name $Name[1]
+        if (-not $named) { throw "No recipe named '$($Name[1])'. Try: $script:CommandName search $($Name[1])" }
+        $named
+    } else {
+        Find-RecipeForEntry -Entry $entry
+    }
+    if (-not $recipe) {
+        Write-Host "  No recipe matches $id's download source." -ForegroundColor DarkGray
+        Write-Host "  Name one explicitly with '$script:CommandName recipe $id <recipe>', or create one with '$script:CommandName export $id'." -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+    $null = Invoke-RecipeOffer -Manifest $Manifest -Entry $entry -Recipe $recipe -Root $Root
+    Write-Host ''
+}
+
+function Invoke-Export {
+    <#
+        Writes an app's working settings out as a recipe in Data\recipes\, dropping the personal
+        parts (its folder id and any hold). Review it before sharing: notes are copied as-is.
+    #>
+    param($Manifest, [string]$Root)
+    if (-not $Name) { throw "export needs an app id, e.g. $script:CommandName export OrcaSlicer" }
+
+    $id = $Name[0]
+    $entry = Get-ManagedApp -Manifest $Manifest -Id $id
+    if (-not $entry) { throw "'$id' is not managed. Try: $script:CommandName ls" }
+    if (Test-SelfEntry $entry) { throw "'$id' is portable-sideloader itself; it can't be exported as a recipe." }
+
+    $recipeName = if ($Name.Count -gt 1) { $Name[1] } else { $id }
+    $recipeName = $recipeName.ToLowerInvariant() -replace '[^a-z0-9._-]', ''
+    if (-not $recipeName) { throw 'Could not derive a recipe name; pass one: export <app> <recipe>' }
+
+    $effective = Get-EffectiveEntry $entry
+    $out = [ordered]@{}
+    foreach ($field in $script:RecipeFields) {
+        $value = Get-Prop $effective $field
+        if ($null -eq $value) { continue }
+        # Get-Prop unrolls a one-item list to a bare string; preserve must stay a list in JSON.
+        if ($field -eq 'preserve') { $value = [string[]]@($value) }
+        $out[$field] = $value
+    }
+    $linked = Get-LinkedRecipe -Entry $entry
+    if ($linked -and @($linked.Migrations).Count -gt 0) {
+        $out['migrate'] = @($linked.Migrations | ForEach-Object { [ordered]@{ from = $_.From; to = $_.To } })
+    }
+    $json = [pscustomobject]$out | ConvertTo-Json -Depth 8
+
+    $target = Join-Path $script:PrivateRecipeDir "$recipeName.json"
+    Write-Head "export $id as recipe '$recipeName'"
+    Write-Host $json -ForegroundColor Gray
+    Write-Host ''
+    if (-not $out.Contains('preserve')) {
+        Write-Host '    ! no preserve list: updates would keep nothing in the app folder. Add one if the app stores settings there.' -ForegroundColor Yellow
+    }
+    if (-not $out.Contains('migrate')) {
+        Write-Host '    no migrate list. If the app keeps settings elsewhere when installed normally, add one so users can bring them in:' -ForegroundColor DarkGray
+        Write-Host '      "migrate": [ { "from": "%APPDATA%\\AppName", "to": "<a preserved folder>" } ]' -ForegroundColor DarkGray
+    }
+
+    if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
+    if ((Test-Path -LiteralPath $target) -and -not $Force) {
+        throw "A recipe already exists at $target. Pass -Force to replace it."
+    }
+    if (-not (Test-Path -LiteralPath $script:PrivateRecipeDir)) {
+        New-Item -ItemType Directory -Path $script:PrivateRecipeDir -Force | Out-Null
+    }
+    $json | Set-Content -LiteralPath $target -Encoding UTF8
+    Write-Host "    saved to $target" -ForegroundColor Green
+    Write-Host '    review it, especially notes, before sharing. To ship it, copy it into App\recipes\.' -ForegroundColor DarkGray
+    Write-Host ''
+}
+
 function Invoke-Help {
     $versionPath = Join-Path $PSScriptRoot 'VERSION'
     $version = if (Test-Path -LiteralPath $versionPath) { (Get-Content -LiteralPath $versionPath -Raw).Trim() } else { 'unknown' }
@@ -1285,7 +1563,9 @@ function Invoke-Help {
         @('hold <app> -Reason x',  'Report updates for an app but never apply them'),
         @('unhold <app>',          'Stop holding an app'),
         @('bump <app> [version]',  'Record a version without installing anything (self-updating apps)'),
-        @('restore <app> [stamp]', 'Roll back to a backup (-List to see them)')
+        @('restore <app> [stamp]', 'Roll back to a backup (-List to see them)'),
+        @('recipe <app> [recipe]', "Apply a recipe's recommended portable setup to an installed app"),
+        @('export <app> [recipe]', "Save an app's settings as a recipe in Data\recipes\")
     ) | ForEach-Object {
         Write-Host ("    {0}  " -f $_[0].PadRight(22)) -NoNewline -ForegroundColor White
         Write-Host $_[1] -ForegroundColor DarkGray
@@ -1294,6 +1574,15 @@ function Invoke-Help {
     Write-Host '    Options: -DryRun -Yes -AddToPath -Remove -Path <dir> -KeepData -NoBackup -Refresh -Bucket <b> -Id <folder>' -ForegroundColor DarkGray
     Write-Host '             -WatchUrl <page> -VersionPattern <regex> -Preserve a,b -DisplayName <s> -SelfManaged' -ForegroundColor DarkGray
     Write-Host '             -PortableAppsRoot <path> -DataDir <path> -TimeoutSec <n> -StaleDays <n>' -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host '    Recipes and your settings:' -ForegroundColor White
+    Write-Host '      A recipe can bring an app''s settings into PortableApps, for example from %APPDATA%.' -ForegroundColor DarkGray
+    Write-Host '      You choose Move or Copy. Move leaves nothing behind, so a normal install of the same' -ForegroundColor DarkGray
+    Write-Host '      app on this computer starts with no settings. Copy leaves two sets that change' -ForegroundColor DarkGray
+    Write-Host '      separately. Moved or copied settings travel with the collection, including saved' -ForegroundColor DarkGray
+    Write-Host '      sign-ins, to wherever it is synced or carried.' -ForegroundColor DarkGray
+    Write-Host '      -Yes applies matching recipes without asking and always copies, leaving the' -ForegroundColor DarkGray
+    Write-Host '      original in place to delete by hand. It keeps your settings where they differ.' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '    Defaults live in App\config.json; your overrides in Data\config.local.json.' -ForegroundColor DarkGray
     Write-Host '    Registry, state, cache and backups all live under Data\.' -ForegroundColor DarkGray
@@ -1326,6 +1615,8 @@ try {
         'hold'                  { Invoke-Hold    -Manifest $manifest -Root $root }
         'unhold'                { Invoke-Hold    -Manifest $manifest -Root $root -Off }
         'restore'               { Invoke-Restore -Manifest $manifest -Root $root }
+        'recipe'                { Invoke-Recipe  -Manifest $manifest -Root $root }
+        'export'                { Invoke-Export  -Manifest $manifest -Root $root }
     }
 } catch {
     Write-Host "sideload.ps1: $($_.Exception.Message)" -ForegroundColor Red

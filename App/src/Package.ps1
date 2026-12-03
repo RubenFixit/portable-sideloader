@@ -245,7 +245,9 @@ function Set-SideloadMarker {
         [Parameter(Mandatory)][string]$Version,
         [string]$Provider,
         [string]$Url,
-        [string]$Sha256
+        [string]$Sha256,
+        # The preserve list in effect, so the next update can warn if it has shrunk.
+        [string[]]$Preserve = @()
     )
     [pscustomobject]@{
         id          = $Id
@@ -253,6 +255,7 @@ function Set-SideloadMarker {
         provider    = $Provider
         url         = $Url
         sha256      = $Sha256
+        preserve    = @($Preserve)
         installedUtc = (Get-Date).ToUniversalTime().ToString('o')
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $AppDir '.sideload.json') -Encoding UTF8
 }

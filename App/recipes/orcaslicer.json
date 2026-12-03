@@ -1,0 +1,12 @@
+{
+  "name": "OrcaSlicer",
+  "provider": "scoop",
+  "source": { "bucket": "Extras", "manifest": "orcaslicer" },
+  "exe": "orca-slicer.exe",
+  "preserve": ["data_dir"],
+  "migrate": [
+    { "from": "%APPDATA%\\OrcaSlicer", "to": "data_dir" }
+  ],
+  "category": "Development",
+  "notes": "OrcaSlicer runs in portable mode when a data_dir folder exists next to orca-slicer.exe, keeping its settings and printer, filament, and process profiles there instead of in %APPDATA%\\OrcaSlicer."
+}
