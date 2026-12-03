@@ -1158,7 +1158,7 @@ function Invoke-Update {
     $guidedUpdates = @($rows | Where-Object { $_.Provider -eq 'guided' -and $_.Status -eq 'UpdateAvailable' })
     foreach ($r in $guidedUpdates) {
         Write-Host ''
-        Write-Host "  $($r.App): a newer release may be available." -ForegroundColor Yellow
+        Write-Host "  $($r.App): update available (version $($r.Latest))." -ForegroundColor Yellow
         Write-GuidedInstructions -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App)
     }
     $withUpdates = @($rows | Where-Object { $_.Status -eq 'UpdateAvailable' -and $_.Upstream.Url -and $_.Provider -ne 'guided' })
