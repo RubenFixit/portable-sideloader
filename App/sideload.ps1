@@ -43,8 +43,8 @@ param(
     [string[]] $Name,
 
     # Code lives in App\ and is replaced wholesale on update; everything you own lives in Data\.
-    [string]   $DataDir      = (Join-Path (Split-Path -Parent $PSScriptRoot) 'Data'),
-    [string]   $ConfigPath   = (Join-Path $PSScriptRoot 'config.json'),
+    [string]   $DataDir,
+    [string]   $ConfigPath,
     [string]   $LocalConfigPath,
     [string]   $ManifestPath,
     [string]   $LauncherCommand,
@@ -66,6 +66,8 @@ param(
     [string[]] $Preserve,
     [string]   $Category,
     [string]   $Reason,
+    [string]   $Package,
+    [string]   $PackageVersion,
 
     [switch]   $List,
     [switch]   $Force,
@@ -84,6 +86,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'Continue'
+
+if (-not $DataDir) { $DataDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'Data' }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'config.json' }
 
 . (Join-Path $PSScriptRoot 'src\Common.ps1')
 . (Join-Path $PSScriptRoot 'src\Providers.ps1')
@@ -331,7 +336,7 @@ function Invoke-AppInstall {
         Shared by `install` and `update`. Downloads, verifies, extracts, backs up, swaps,
         then records the version in .sideload.json.
     #>
-    param($Entry, $Upstream, [string]$Root, [switch]$IsUpdate)
+    param($Entry, $Upstream, [string]$Root, [switch]$IsUpdate, [string]$PreparedPayload)
 
     $Entry  = Get-EffectiveEntry $Entry
     $id     = $Entry.id
@@ -345,18 +350,20 @@ function Invoke-AppInstall {
         if ($found) { $exeBefore = $found.Name }
     }
 
-    if (-not $Upstream.Url) {
-        throw "No download URL resolved for '$id' (provider $($Entry.provider)). Version detection works, but the source has no usable asset."
+    $payload = $PreparedPayload
+    $stagingDir = $null
+    if (-not $payload) {
+        if (-not $Upstream.Url) {
+            throw "No download URL resolved for '$id' (provider $($Entry.provider)). Version detection works, but the source has no usable asset."
+        }
+        $sevenZip = Find-SevenZip -PortableAppsRoot $Root -SearchPaths $sevenZipPaths
+        $archive = Invoke-PackageDownload -Url $Upstream.Url -CacheDir $CacheDir `
+            -ExpectedSha256 $Upstream.Hash -TimeoutSec $dlTimeoutSec
+        $stagingDir = Join-Path $CacheDir "staging\$id"
+        Write-Host '    preparing installation files...' -ForegroundColor DarkGray
+        $extracted = Expand-Package -ArchivePath $archive -DestinationDir $stagingDir -SevenZip $sevenZip
+        $payload = Resolve-PayloadRoot -Dir $extracted
     }
-
-    $sevenZip = Find-SevenZip -PortableAppsRoot $Root -SearchPaths $sevenZipPaths
-    $archive  = Invoke-PackageDownload -Url $Upstream.Url -CacheDir $CacheDir `
-                    -ExpectedSha256 $Upstream.Hash -TimeoutSec $dlTimeoutSec
-
-    $stagingDir = Join-Path $CacheDir "staging\$id"
-    Write-Host '    preparing installation files...' -ForegroundColor DarkGray
-    $extracted = Expand-Package -ArchivePath $archive -DestinationDir $stagingDir -SevenZip $sevenZip
-    $payload   = Resolve-PayloadRoot -Dir $extracted
 
     # Updating ourselves cannot swap in place: this process holds App\*.ps1 and the launcher holds
     # the .exe. Stage the payload instead and let the launcher apply it before anything loads.
@@ -365,7 +372,7 @@ function Invoke-AppInstall {
         if (Test-Path -LiteralPath $updateDir) { Remove-Item -LiteralPath $updateDir -Recurse -Force }
         New-Item -ItemType Directory -Path $updateDir -Force | Out-Null
         Copy-DirectoryContent -Source $payload -Destination $updateDir
-        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
         return [pscustomobject]@{
             Version = $Upstream.Version; Backup = $null; Preserved = @()
             RenamedExe = $null; Staged = $updateDir
@@ -406,7 +413,7 @@ function Invoke-AppInstall {
     Set-SideloadMarker -AppDir $appDir -Id $id -Version $Upstream.Version `
         -Provider (Get-Prop $Entry 'provider') -Url $Upstream.Url -Sha256 $Upstream.Hash -Preserve $preserve
 
-    Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
 
     $renamedExe = $null
     if ($exeBefore) {
@@ -738,6 +745,105 @@ function Write-PreserveSummary {
     }
 }
 
+function Write-GuidedInstructions {
+    param($Entry, [string]$InstallRecipe)
+    $effective = Get-EffectiveEntry $Entry
+    $source = Get-Prop $effective 'source'
+    $url = Get-Prop $source 'guideUrl'
+    if ($url) { Write-Host "    Customer download: $url" -ForegroundColor Cyan }
+    Write-Host '    Download the licensed package and generate its portable ZIP with the vendor tool.' -ForegroundColor Gray
+    $action = if ($InstallRecipe) { "install $InstallRecipe" } else { "update $($Entry.id)" }
+    Write-Host "    Then run: $script:CommandName $action -Package <portable.zip> [-PackageVersion <version>]" -ForegroundColor Gray
+    Write-Host '    A release in the changelog does not guarantee your license includes it.' -ForegroundColor DarkGray
+}
+
+function Get-GuidedPackage {
+    param($Entry, [string]$AppDir, [string]$PackagePath, [string]$Version, [string]$StagingDir)
+    if (-not $PackagePath) { throw 'Pass -Package <generated portable ZIP>.' }
+    if ($Version -and $Version -notmatch '^\d+(\.\d+)+$') { throw 'PackageVersion must be a numeric dotted version.' }
+    $path = (Get-Item -LiteralPath $PackagePath -ErrorAction Stop).FullName
+    if ([IO.Path]::GetExtension($path) -ne '.zip') { throw 'The guided import requires a generated portable ZIP.' }
+    if ($path.StartsWith(([IO.Path]::GetFullPath($AppDir).TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The package must be outside the app folder being replaced.'
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($path, $StagingDir)
+    $payload = Resolve-PayloadRoot -Dir $StagingDir
+    $required = [string](Get-Prop (Get-Prop $Entry 'source') 'requiredFiles' '')
+    foreach ($file in ($required -split '\|' | Where-Object { $_ })) {
+        if (-not (Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
+            throw "The generated portable package is missing '$file' in its payload root."
+        }
+    }
+
+    $versionSource = 'provided by you'
+    if (-not $Version) {
+        $exe = Get-Prop $Entry 'exe'
+        if ($exe) {
+            $exePath = Join-Path $payload $exe
+            if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+                $Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath).ProductVersion
+            }
+        }
+        if ($Version -notmatch '^\d+(\.\d+)+$') { throw 'No numeric product version found. Supply -PackageVersion <version>.' }
+        $versionSource = 'executable product version'
+    }
+    return [pscustomobject]@{
+        Path = $path; Payload = $payload; Version = $Version; VersionSource = $versionSource
+        Url = $null; Hash = $null; Persist = @(); Origin = 'guided'
+    }
+}
+
+function Write-LostPreserveWarning {
+    param($Entry, $Upstream, [string]$AppDir)
+    $lost = @(Get-LostPreservePaths -Entry $Entry -Upstream $Upstream -AppDir $AppDir)
+    if ($lost.Count -gt 0) {
+        Write-Host "    ! no longer kept across updates: $($lost -join ', ')" -ForegroundColor Yellow
+        if ($NoBackup) {
+            Write-Host '      updating will replace these paths without a backup.' -ForegroundColor Yellow
+        } else {
+            Write-Host '      the pre-update backup will keep a copy.' -ForegroundColor DarkGray
+        }
+    }
+}
+
+function Invoke-GuidedPackageInstall {
+    param($Entry, [string]$Root, [string]$PackagePath, [string]$Version, [switch]$IsUpdate)
+    $effective = Get-EffectiveEntry $Entry
+    if ((Get-Prop $effective 'provider') -ne 'guided') { throw 'Local package import is only available for guided sources.' }
+    $appDir = Get-AppFolder -Entry $Entry -Root $Root
+    if (-not $IsUpdate -and (Test-Path -LiteralPath $appDir)) {
+        throw "The destination already exists: $appDir. Register the existing app and apply its recipe instead."
+    }
+    $replaceExisting = $IsUpdate -and (Test-Path -LiteralPath $appDir -PathType Container)
+    $stagingDir = Join-Path ([IO.Path]::GetTempPath()) ('sideload-guided-' + [guid]::NewGuid())
+    try {
+        $prepared = Get-GuidedPackage -Entry $effective -AppDir $appDir -PackagePath $PackagePath -Version $Version -StagingDir $stagingDir
+        Write-Host "    package  $($prepared.Path)"
+        Write-Host "    version  $($prepared.Version) ($($prepared.VersionSource))"
+        Write-Host '    The package and license entitlement have not been independently verified.' -ForegroundColor Yellow
+        Write-PreserveSummary -Entry $Entry -Upstream $prepared
+        if ($replaceExisting) {
+            Write-LostPreserveWarning -Entry $Entry -Upstream $prepared -AppDir $appDir
+            $backupNotice = if ($NoBackup) { 'no backup will be made' } else { 'the backup contains the old folder' }
+            Write-Host "    All other existing app-folder files will be replaced; $backupNotice." -ForegroundColor Yellow
+            Write-Host '    Check the preserve list includes your plugins and any other personal files.' -ForegroundColor Yellow
+        }
+        if ($DryRun) { Write-Host '    -DryRun: nothing installed.' -ForegroundColor DarkGray; return $null }
+        if (-not (Confirm-Action 'Install this generated portable package?')) { return $null }
+        if ($replaceExisting) {
+            $process = Get-AppProcessName -Entry $effective -AppDir $appDir
+            if (-not (Wait-AppClosed -ProcessName $process -Label $Entry.id)) { return $null }
+        }
+        return Invoke-AppInstall -Entry $Entry -Upstream $prepared -Root $Root -IsUpdate:$replaceExisting -PreparedPayload $prepared.Payload
+    } finally {
+        if (Test-Path -LiteralPath $stagingDir) {
+            Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction Stop
+        }
+    }
+}
+
 function Invoke-InstallFromRecipe {
     param($Manifest, [string]$Root, $Recipe)
 
@@ -756,21 +862,32 @@ function Invoke-InstallFromRecipe {
     if ($Preserve)    { $entry | Add-Member -NotePropertyName 'preserve' -NotePropertyValue ([string[]]$Preserve) }
 
     $effective = Get-EffectiveEntry $entry
-    $up = Resolve-Upstream -Entry $effective
-    if (-not $up.Version) { throw "Could not resolve a version for recipe '$($Recipe.Key)': $($up.Error)" }
+    if ((Get-Prop $effective 'provider') -eq 'guided') {
+        Write-Head "install $appId"
+        if (-not $Package -and -not $PackageVersion) {
+            Write-GuidedInstructions -Entry $entry -InstallRecipe $Recipe.Key
+            return
+        }
+        $result = Invoke-GuidedPackageInstall -Entry $entry -Root $Root -PackagePath $Package -Version $PackageVersion
+        if (-not $result) { return }
+    } else {
+        if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
+        $up = Resolve-Upstream -Entry $effective
+        if (-not $up.Version) { throw "Could not resolve a version for recipe '$($Recipe.Key)': $($up.Error)" }
 
-    Write-Head "install $appId $($up.Version)"
-    Write-Host "    recipe $($Recipe.Key)  ($($Recipe.Origin))"
-    Write-Host "    from  $($up.Origin)"
-    Write-Host "    into  $(Join-Path $Root $appId)"
-    Write-Host "    url   $($up.Url)" -ForegroundColor DarkGray
-    Write-PreserveSummary -Entry $entry -Upstream $up
-    Write-Host ''
+        Write-Head "install $appId $($up.Version)"
+        Write-Host "    recipe $($Recipe.Key)  ($($Recipe.Origin))"
+        Write-Host "    from  $($up.Origin)"
+        Write-Host "    into  $(Join-Path $Root $appId)"
+        Write-Host "    url   $($up.Url)" -ForegroundColor DarkGray
+        Write-PreserveSummary -Entry $entry -Upstream $up
+        Write-Host ''
 
-    if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
-    if (-not (Confirm-Action 'Proceed?' -DefaultYes)) { return }
+        if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
+        if (-not (Confirm-Action 'Proceed?' -DefaultYes)) { return }
 
-    $result = Invoke-AppInstall -Entry $entry -Upstream $up -Root $Root
+        $result = Invoke-AppInstall -Entry $entry -Upstream $up -Root $Root
+    }
     $null = Add-ManagedApp -Manifest $Manifest -Entry $entry
     Save-AppManifest -Manifest $Manifest -Path $ManifestPath
 
@@ -793,6 +910,7 @@ function Invoke-Install {
     $term = $Name[0]
 
     if ($term -match '^https?://') {
+        if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
         Invoke-InstallFromUrl -Manifest $Manifest -Root $Root -Url $term
         return
     }
@@ -803,6 +921,7 @@ function Invoke-Install {
         Invoke-InstallFromRecipe -Manifest $Manifest -Root $Root -Recipe $recipe
         return
     }
+    if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
 
     $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
                  -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
@@ -907,6 +1026,19 @@ function Invoke-Path {
 function Invoke-Update {
     param($Manifest, [string]$Root)
 
+    if ($Package -or $PackageVersion) {
+        if (-not $Name -or $Name.Count -ne 1) { throw 'Package import requires exactly one app id.' }
+        $entry = Get-ManagedApp -Manifest $Manifest -Id $Name[0]
+        if (-not $entry) { throw "'$($Name[0])' is not managed." }
+        Write-Head "import package for $($Name[0])"
+        $result = Invoke-GuidedPackageInstall -Entry $entry -Root $Root -PackagePath $Package -Version $PackageVersion -IsUpdate
+        if ($result) {
+            Write-Host "    updated to $($result.Version)" -ForegroundColor Green
+            if ($result.RenamedExe) { Write-Warning "Executable renamed: $($result.RenamedExe). Re-run categorize." }
+        }
+        return
+    }
+
     $entries = @($Manifest.apps)
     if ($Name) { $entries = @($entries | Where-Object { $Name -contains $_.id }) }
     if ($entries.Count -eq 0) { throw 'No matching apps.' }
@@ -990,6 +1122,11 @@ function Invoke-Update {
     if ($missing.Count -gt 0) {
         Write-Host "  $($missing.Count) managed app folder(s) are missing." -ForegroundColor Yellow
         foreach ($r in $missing) {
+            if ($r.Provider -eq 'guided') {
+                Write-Host "    $($r.App) remains registered; restore its folder or import a portable package." -ForegroundColor Yellow
+                Write-GuidedInstructions -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App)
+                continue
+            }
             if ($DryRun) {
                 if ($r.Upstream.Url) {
                     Write-Host "    -DryRun: would ask to reinstall $($r.App); No would remove it from apps.json" -ForegroundColor DarkGray
@@ -1018,9 +1155,16 @@ function Invoke-Update {
         Write-Host ''
     }
 
-    $withUpdates = @($rows | Where-Object { $_.Status -eq 'UpdateAvailable' -and $_.Upstream.Url })
+    $guidedUpdates = @($rows | Where-Object { $_.Provider -eq 'guided' -and $_.Status -eq 'UpdateAvailable' })
+    foreach ($r in $guidedUpdates) {
+        Write-Host ''
+        Write-Host "  $($r.App): a newer release may be available." -ForegroundColor Yellow
+        Write-GuidedInstructions -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App)
+    }
+    $withUpdates = @($rows | Where-Object { $_.Status -eq 'UpdateAvailable' -and $_.Upstream.Url -and $_.Provider -ne 'guided' })
     $baselineOverwrites = @($rows | Where-Object {
-        $_.Status -eq 'NoBaseline' -and $_.Upstream.Url -and ($Force -or (-not $_.Held -and -not $_.SelfManaged))
+        $_.Status -eq 'NoBaseline' -and $_.Provider -ne 'guided' -and $_.Upstream.Url -and
+            ($Force -or (-not $_.Held -and -not $_.SelfManaged))
     })
     $heldBack        = @($withUpdates | Where-Object { $_.Held })
     $selfManagedBack = @($withUpdates | Where-Object { $_.SelfManaged -and -not $_.Held })
@@ -1050,7 +1194,8 @@ function Invoke-Update {
     }
     if ($actionable.Count -eq 0) {
         Write-Host ''
-        Write-Host '  Nothing to update.' -ForegroundColor DarkGray
+        if ($guidedUpdates.Count -gt 0) { Write-Host '  No automatic updates to apply.' -ForegroundColor DarkGray }
+        else { Write-Host '  Nothing to update.' -ForegroundColor DarkGray }
         Write-Host ''
         return
     }
@@ -1061,11 +1206,7 @@ function Invoke-Update {
         $isMissingReinstall = $r.Status -eq 'MissingFolder'
         Write-Host "  $($r.App)  $($r.Installed) -> $($r.Latest)" -ForegroundColor Yellow
         if (-not $isMissingReinstall) {
-            $lost = @(Get-LostPreservePaths -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App) -Upstream $r.Upstream -AppDir $r.AppDir)
-            if ($lost.Count -gt 0) {
-                Write-Host "    ! no longer kept across updates: $($lost -join ', ')" -ForegroundColor Yellow
-                Write-Host '      updating will replace them with the new version''s files; the pre-update backup keeps a copy.' -ForegroundColor DarkGray
-            }
+            Write-LostPreserveWarning -Entry (Get-ManagedApp -Manifest $Manifest -Id $r.App) -Upstream $r.Upstream -AppDir $r.AppDir
         }
         $prompt = if ($isMissingReinstall) {
             "Reinstall missing $($r.App)?"
@@ -1573,6 +1714,7 @@ function Invoke-Help {
     Write-Host ''
     Write-Host '    Options: -DryRun -Yes -AddToPath -Remove -Path <dir> -KeepData -NoBackup -Refresh -Bucket <b> -Id <folder>' -ForegroundColor DarkGray
     Write-Host '             -WatchUrl <page> -VersionPattern <regex> -Preserve a,b -DisplayName <s> -SelfManaged' -ForegroundColor DarkGray
+    Write-Host '             -Package <portable.zip> [-PackageVersion <version>] (guided sources)' -ForegroundColor DarkGray
     Write-Host '             -PortableAppsRoot <path> -DataDir <path> -TimeoutSec <n> -StaleDays <n>' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '    Recipes and your settings:' -ForegroundColor White

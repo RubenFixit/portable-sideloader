@@ -1,0 +1,15 @@
+{
+  "name": "MobaXterm Pro Portable",
+  "minVersion": "0.1.20",
+  "provider": "guided",
+  "source": {
+    "watchUrl": "https://ccc.mobatek.net/MobaXterm_Changelog.txt",
+    "versionPattern": "(?m)^v(?<version>\\d+\\.\\d+(?:\\.\\d+)*)\\s*\\(",
+    "guideUrl": "https://ccc.mobatek.net/",
+    "requiredFiles": "MobaXterm.exe|Custom.mxtpro"
+  },
+  "exe": "MobaXterm.exe",
+  "preserve": ["MobaXterm.ini", "MobaXterm backup.zip", "data"],
+  "category": "Development",
+  "notes": "MobaXterm stores its settings in MobaXterm.ini beside the executable and defaults to temporary home and root directories. To keep both with the app, set the persistent home to .\\data\\home and the persistent root (/) to .\\data\\slash in Settings."
+}

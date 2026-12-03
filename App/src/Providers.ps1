@@ -176,6 +176,7 @@ function Get-LatestVersion {
         'scoop'  { return Get-LatestFromScoop  -Source $Source -TimeoutSec $TimeoutSec }
         'github' { return Get-LatestFromGitHub -Source $Source -TimeoutSec $TimeoutSec }
         'url'    { return Get-LatestFromUrl    -Source $Source -TimeoutSec $TimeoutSec }
+        'guided' { return Get-LatestFromUrl    -Source $Source -TimeoutSec $TimeoutSec }
         'html'   { return Get-LatestFromUrl    -Source $Source -TimeoutSec $TimeoutSec }  # legacy alias
         'todo'   { throw 'No detection rule written yet' }
         default  { throw "Unknown provider '$Provider'" }

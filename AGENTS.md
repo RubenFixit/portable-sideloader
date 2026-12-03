@@ -157,7 +157,8 @@ $common = @('-PortableAppsRoot', "$sb\PortableApps", '-DataDir', "$sb\data")
 
 ## Documentation
 
-- How-to content goes in `README.md`. `WHY-PORTABLESIDELOADER.md` covers reasoning only.
+- General how-to content goes in `README.md`. App-specific setup, import, and preservation
+  instructions go in `App\recipes\README.md`. `WHY-PORTABLESIDELOADER.md` covers reasoning only.
 - Wrap README paragraphs at about 100 characters, matching the existing text.
 - When you add a recipe, no README change is needed unless the recipe needs behavior the README
   doesn't describe.

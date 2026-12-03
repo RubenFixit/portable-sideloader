@@ -68,7 +68,7 @@ cd App
 .\sideload.ps1 remove UserBenchMark -KeepData
 .\sideload.ps1 categorize -Import    # pull Platform categories into apps.json
 .\sideload.ps1 categorize            # push apps.json categories to the Platform
-.\sideload.ps1 hold MobaXterm -Reason "licensed edition"
+.\sideload.ps1 hold MyApp -Reason "licensed edition"
 .\sideload.ps1 bump OrcaSlicer 2.4.2  # record a version without installing anything
 .\sideload.ps1 restore OrcaSlicer -List
 .\sideload.ps1 recipe OrcaSlicer     # apply a recipe's recommended portable setup
@@ -76,8 +76,8 @@ cd App
 ```
 
 Useful flags: `-DryRun`, `-Yes`, `-AddToPath`, `-Remove`, `-KeepData`, `-NoBackup`, `-Refresh`, `-Bucket`, `-Id`,
-`-DisplayName`, `-WatchUrl`, `-VersionPattern`, `-Preserve`, `-Category`, `-SelfManaged`, `-PortableAppsRoot`,
-`-DataDir`, `-ConfigPath`, `-LocalConfigPath`.
+`-DisplayName`, `-WatchUrl`, `-VersionPattern`, `-Preserve`, `-Category`, `-SelfManaged`, `-Package`,
+`-PackageVersion`, `-PortableAppsRoot`, `-DataDir`, `-ConfigPath`, `-LocalConfigPath`.
 
 `update -DryRun` is the safe way to see where everything stands. `path <app>` adds the detected
 executable directory by default. Use one or more `-Path` values to add explicit directories instead;
@@ -156,21 +156,10 @@ A recipe can specify `minVersion`, the earliest PortableSideloader version that 
 settings. The script skips recipes that require a newer version or specify an invalid minimum.
 Recipes without this field work with any version that supports recipe discovery.
 
-```json
-{
-  "name": "OrcaSlicer",
-  "provider": "scoop",
-  "source": { "bucket": "Extras", "manifest": "orcaslicer" },
-  "exe": "orca-slicer.exe",
-  "preserve": ["data_dir"],
-  "migrate": [ { "from": "%APPDATA%\\OrcaSlicer", "to": "data_dir" } ],
-  "category": "Development"
-}
-```
+See the [recipes README](App/recipes/README.md) for app-specific setup and preservation notes.
 
-- **`install orcaslicer`** checks recipes before buckets, so the app installs with the recipe's
-  setup. Your `apps.json` entry stores `"recipe": "orcaslicer"` plus anything you set yourself;
-  your own settings always win over the recipe's.
+- **`install <recipe>`** checks recipes before buckets. Your `apps.json` entry stores the recipe
+  name and any settings you override.
 - **Recipes are read on every run**, so fixes to a recipe reach apps that already follow it.
 - **`update` offers a matching recipe** to an app that doesn't follow one, when both download from
   the same source. It shows what would change, and asks before changing anything. Where your
@@ -184,10 +173,10 @@ When a recipe has a `migrate` list and the app's settings exist in the old locat
 or the offer asks:
 
 ```
-OrcaSlicer stores its settings outside PortableApps, in %APPDATA%\OrcaSlicer (3.6 MB).
+ExampleApp stores its settings outside PortableApps, in %APPDATA%\ExampleApp (3.6 MB).
   Bring them into PortableApps so they travel with the collection?
-    [M]ove  - only the portable OrcaSlicer uses them
-    [C]opy  - OrcaSlicer is also installed normally on this computer
+    [M]ove  - only the portable ExampleApp uses them
+    [C]opy  - ExampleApp is also installed normally on this computer
     [S]kip
 ```
 
@@ -399,30 +388,38 @@ gets distributed to other people, Mark-of-the-Web and ExecutionPolicy friction o
 | `scoop` | A bucket manifest's raw URL | Reads `version`, `url`, `hash`, `persist`. Community-maintained `checkver`/`autoupdate` keeps it current. No Scoop installation required — it's just a public JSON file. |
 | `github` | `api.github.com/repos/<owner>/<repo>/releases/latest` | `assetPattern` picks the Windows asset; `prerelease: true` follows pre-releases. |
 | `url` | A watch page + `versionPattern`, and a `urlTemplate` | Takes the **highest** version on the page, not the first — vendor pages routinely list the newest release below a banner or changelog. |
+| `guided` | A watch page and customer download page | Reports releases, then imports a portable ZIP supplied by the user; never downloads a package automatically. |
 | `todo` | — | No rule written yet; reported so it stays visible. |
 
 Harvesting Scoop's manifests rather than installing Scoop is intentional: it borrows the
 community's version tracking for most of the list while keeping this folder self-contained and
 copyable to a USB stick.
 
-## Holding an app back
+## Guided installs and updates
 
-Some apps must never be updated automatically, because upstream tracks a *different product* than
-the one you run. The Scoop manifest for MobaXterm points at `MobaXterm_Portable_v26.4.zip`, license
-`Freeware` — the Home edition. Accepting that update on a licensed Pro install would quietly
-replace it.
+Run `install <recipe>` to see how to obtain the portable package. After you have the ZIP,
+pass its path to the install or update command. For app-specific instructions, see the
+[recipes README](App/recipes/README.md).
 
 ```powershell
-.\sideload.ps1 hold MobaXterm_Pro_Portable -Reason "licensed Pro edition; upstream tracks Home"
+.\sideload.ps1 install <recipe> -Package 'C:\Downloads\portable.zip'
+.\sideload.ps1 update <app-id> -Package 'C:\Downloads\portable.zip'
 ```
 
-A held app is still checked and reported — you want to know a release exists — but never applied:
+The importer reads the product version from the packaged executable. If it has no usable version,
+supply `-PackageVersion <version>`. Use `-DryRun` to check the ZIP and preview the import.
+A regular update checks the watch page and reports newer releases. For licensed packages, check
+your entitlement with the vendor. An explicit import works for a held app. It backs up the existing
+folder unless you pass `-NoBackup` and keeps the paths in your effective preserve list.
 
-```
-MobaXterm_Pro_Portable  23.2*  ->  26.4  UpdateAvailable  HELD (licensed Pro edition; upstream tracks Home)
+## Holding an app back
 
-  1 held app(s) have updates and will be skipped: MobaXterm_Pro_Portable
-  Use -Force to update them anyway, or 'unhold <app>' to stop holding.
+Use `hold` when an app needs manual review before an update, for example when the upstream source
+tracks a different edition. A regular update still reports available versions and skips installation.
+
+```powershell
+.\sideload.ps1 hold MyApp -Reason "review edition before updating"
+.\sideload.ps1 unhold MyApp
 ```
 
 `hold` with no `-Reason` sets `"hold": true`; with one it stores the string and prints it every
