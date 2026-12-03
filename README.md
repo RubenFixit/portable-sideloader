@@ -585,7 +585,7 @@ out so you go check the rule rather than assuming all is well. Needs a few runs 
 ### On the launcher stub
 
 The Platform launches an *executable*, never a `.ps1`, so autostart needs a small stub regardless
-of how the code is organised. Keeping everything behind one script costs nothing here.
+of how the code is organized. Keeping everything behind one script costs nothing here.
 
 ### 7-Zip
 

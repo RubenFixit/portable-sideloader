@@ -1,0 +1,9 @@
+{
+  "name": "MiniTool Partition Wizard",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "minitool-partition-wizard" },
+  "exe": "partitionwizard.exe",
+  "preserve": ["lang.ini"],
+  "category": "Utilities",
+  "notes": "MiniTool's official portable build of the Free edition runs without installation and keeps its language choice in lang.ini. It needs administrator rights and loads its own disk-access drivers (x64\\pwdrvio.sys and pwdspio.sys) while it runs."
+}

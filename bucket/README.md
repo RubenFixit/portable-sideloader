@@ -31,3 +31,10 @@ also be dispatched manually. It commits only changed files under `bucket\`.
 `usb-tree-view.json` uses the vendor's rolling latest-download URL, because the vendor publishes
 neither a versioned archive nor a checksum feed. Its `autoupdate.url` has no `$version`, so each
 update downloads the file to recalculate the hash.
+
+`minitool-partition-wizard.json` also uses a rolling download URL with no version. MiniTool serves
+it through a query-string link, so the URL ends in `#/pwfree-64bit-portable.zip` to tell Scoop the
+file type. `checkver` reads the newest `<h2>V...` heading on the vendor's upgrade history page,
+which shows versions without a trailing `.0`, for example `V14`, while the program reports `14.0`.
+The manifest is 64-bit only, because `tools\Update-Bucket.ps1` doesn't support `architecture` yet.
+The 32-bit build is at `?p=pw&e=pwfree-32bit-portable`.

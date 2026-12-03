@@ -1,0 +1,26 @@
+{
+  "version": "14",
+  "description": "Partition manager for Windows (Free edition, portable build)",
+  "homepage": "https://www.partitionwizard.com/partitionmagic/portable-partition-magic.html",
+  "license": {
+    "identifier": "Freeware",
+    "url": "https://www.partitionwizard.com/terms_conditions.html"
+  },
+  "url": "https://cdn2.minitool.com/?p=pw&e=pwfree-64bit-portable#/pwfree-64bit-portable.zip",
+  "hash": "c4eac9de637bd28984f5f598c740a76a2923c971d122a891fe221c14a86d075f",
+  "extract_dir": "pwfree-64bit-portable",
+  "bin": "partitionwizard.exe",
+  "shortcuts": [
+    [
+      "partitionwizard.exe",
+      "MiniTool Partition Wizard"
+    ]
+  ],
+  "checkver": {
+    "url": "https://www.partitionwizard.com/upgrade-history.html",
+    "regex": "<h2>V(?<version>[0-9.]+)"
+  },
+  "autoupdate": {
+    "url": "https://cdn2.minitool.com/?p=pw&e=pwfree-64bit-portable#/pwfree-64bit-portable.zip"
+  }
+}
