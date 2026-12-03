@@ -10,6 +10,17 @@ the directory yourself are silently skipped forever.
 
 This tool maintains those apps in parallel, without touching the Platform.
 
+## Before you sideload
+
+- **Check the [PortableApps catalog](https://portableapps.com/apps) first.** An official package
+  has a launcher that handles portability for you; use it whenever one exists.
+- **Sideloading doesn't make an app portable.** It installs and updates the vendor's portable
+  build. If the app writes settings to the registry or `%APPDATA%`, they stay on that computer.
+- **Prefer a recipe.** A [recipe](#recipes) records where an app keeps its settings in a portable
+  install. Without one, Scoop manifests describe a Scoop install, not a PortableApps one, so
+  check where the app stores its settings and pass `-Preserve` to keep that folder across
+  updates.
+
 ## Initial installation
 
 Download the latest release ZIP from the [GitHub Releases page](https://github.com/RubenFixit/portable-sideloader/releases), then extract its `PortableSideloader\` folder directly under the PortableApps directory:
@@ -39,12 +50,12 @@ and that its parent contains `Start.exe`. If the collection uses a different lay
 
 ## Usage
 
-One entry point, thirteen commands.
+One entry point for every command.
 
 ```powershell
 cd App
 .\sideload.ps1 ls                    # managed apps and installed versions (offline)
-.\sideload.ps1 search slicer         # find an installable app in the configured buckets
+.\sideload.ps1 search slicer         # find an installable app in recipes and buckets
 .\sideload.ps1 show OrcaSlicer       # full detail, including the upstream version
 .\sideload.ps1 explain <url>         # show what a URL infers to, and test it live
 .\sideload.ps1 add <url> -Id MyApp   # register a folder you already have, no download
@@ -60,6 +71,8 @@ cd App
 .\sideload.ps1 hold MobaXterm -Reason "licensed edition"
 .\sideload.ps1 bump OrcaSlicer 2.4.2  # record a version without installing anything
 .\sideload.ps1 restore OrcaSlicer -List
+.\sideload.ps1 recipe OrcaSlicer     # apply a recipe's recommended portable setup
+.\sideload.ps1 export OrcaSlicer     # save an app's settings as a recipe in Data\recipes\
 ```
 
 Useful flags: `-DryRun`, `-Yes`, `-AddToPath`, `-Remove`, `-KeepData`, `-NoBackup`, `-Refresh`, `-Bucket`, `-Id`,
@@ -96,6 +109,124 @@ under the PortableApps root, including standard PortableApps packages. Sideloade
 Chocolatey's `refreshenv` helper when available, refreshing the sideloader process itself. Windows
 does not allow an executable to modify the environment of the PowerShell process that launched it,
 so the invoking terminal still needs to be reopened (or run its own `refreshenv`) to see the change.
+
+## Adding an app that isn't in PortableApps
+
+There are five options, from least to most effort:
+
+| Option | Effort | Best for |
+|---|---|---|
+| Add a private entry to `Data\apps.json` | Lowest | Personal or licensed apps, experiments, or quick local fixes |
+| Contribute a [recipe](#recipes) to `App\recipes\` | Low | Scoop apps whose portable setup you've worked out, such as which folders to keep |
+| Contribute a manifest to the [PortableSideloader bucket](bucket/), plus a recipe | Low | Apps with no manifest anywhere that other users would want |
+| Contribute a manifest to a Scoop bucket, plus a recipe | Medium | Apps that fit Scoop's model and are useful to its wider community |
+| Build and contribute a PAF package | Highest | Truly portable, redistributable apps that deserve full PortableApps integration |
+
+- **A private `apps.json` entry** is fastest because there's no review process.
+- **A recipe** shares what you've worked out about running the app portably, on top of an
+  existing download source. `export <app>` writes one from a working entry.
+- **The PortableSideloader bucket** makes an app with no upstream manifest searchable and
+  reusable. The manifest stays a plain Scoop manifest, and its portable setup goes in a recipe
+  that points at it. That keeps the manifest ready to move to an official Scoop bucket as-is;
+  only the recipe's `bucket` changes.
+- **A Scoop bucket** makes sense when the app is useful beyond PortableApps. Scoop already has
+  conventions for [`checkver`, `autoupdate`, hashes, architectures, dependencies, shims, and
+  `persist`](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests). The manifest describes
+  a Scoop install, so add a recipe that points at it to give PortableSideloader users the
+  portable setup, such as which folders to keep.
+- **A PAF package** gives the deepest PortableApps integration but takes much more work: launcher
+  configuration, `AppInfo` metadata, icons, installer setup, default data, portability testing,
+  packaging, and ongoing maintenance. PortableApps.com provides
+  [development resources](https://portableapps.com/development) for this.
+
+You can move through these in stages. Start with a private entry, export it as a recipe once it
+works, and contribute it to Scoop or package it for PortableApps later if the extra effort is
+worth it.
+
+## Recipes
+
+A recipe is a vetted portable setup for one app: where to download it, which folders to keep
+across updates, and where the app keeps its settings when it isn't installed portably. It layers
+on top of a download source, such as a Scoop manifest, without copying it. Shipped recipes live
+in `App\recipes\`; your own go in `Data\recipes\` and replace a shipped recipe with the same name.
+
+```json
+{
+  "name": "OrcaSlicer",
+  "provider": "scoop",
+  "source": { "bucket": "Extras", "manifest": "orcaslicer" },
+  "exe": "orca-slicer.exe",
+  "preserve": ["data_dir"],
+  "migrate": [ { "from": "%APPDATA%\\OrcaSlicer", "to": "data_dir" } ],
+  "category": "Development"
+}
+```
+
+- **`install orcaslicer`** checks recipes before buckets, so the app installs with the recipe's
+  setup. Your `apps.json` entry stores `"recipe": "orcaslicer"` plus anything you set yourself;
+  your own settings always win over the recipe's.
+- **Recipes are read on every run**, so fixes to a recipe reach apps that already follow it.
+- **`update` offers a matching recipe** to an app that doesn't follow one, when both download from
+  the same source. It shows what would change, and asks before changing anything. Where your
+  settings differ, you choose to keep yours, use the recipe's, or skip. A skipped offer comes back
+  on the next update; `recipe <app>` applies it at any time.
+- **`export <app>`** writes an app's working settings out as a recipe in `Data\recipes\`.
+
+### Bringing settings into PortableApps
+
+When a recipe has a `migrate` list and the app's settings exist in the old location, the install
+or the offer asks:
+
+```
+OrcaSlicer stores its settings outside PortableApps, in %APPDATA%\OrcaSlicer (3.6 MB).
+  Bring them into PortableApps so they travel with the collection?
+    [M]ove  - only the portable OrcaSlicer uses them
+    [C]opy  - OrcaSlicer is also installed normally on this computer
+    [S]kip
+```
+
+The data is copied to a temporary folder and checked against the original before it's put in
+place, so a failure leaves the original untouched. It only happens while the app is closed, and
+never into a folder that already has data.
+
+Know the risks before choosing:
+
+- **Move leaves nothing in the old location.** A normal install of the same app on that computer
+  reads the old location, so after a move it starts with no settings. Backups taken before each
+  update cover the app folder, but not the old location.
+- **Copy leaves two sets of settings**, which change separately from then on. The original stays
+  until you delete it.
+- **`-Yes` applies matching recipes without asking.** It always copies, and keeps your own
+  settings where they differ from the recipe. On a computer without a normal install, that leaves
+  the original behind for you to delete. If the app is running, it skips the copy and tries again
+  on the next run.
+- **Settings go wherever the collection goes.** If PortableApps is in a synced folder or on a USB
+  drive, the settings are uploaded or carried with it, including saved sign-ins and tokens.
+
+## Using an AI agent to add apps
+
+[`AGENTS.md`](AGENTS.md) tells AI coding agents, such as Claude Code or Codex, how to add apps to
+this repository. Most agents read it automatically when they work here. It covers choosing between
+a recipe and a bucket manifest, researching how an app runs portably, the recipe format, and
+testing in a sandbox.
+
+Open an agent in a clone of this repository and ask for what you want:
+
+```text
+Add a recipe for OrcaSlicer.
+Add MyApp to the bucket with a recipe. Its releases are at https://github.com/owner/myapp.
+Check whether Obsidian can be added, and tell me what you'd add before changing anything.
+```
+
+The agent checks the PortableApps catalog first, and stops if an official package exists or the
+app can't run portably. Before accepting its work, review:
+
+- **The folders in `preserve` and `migrate`**, and the source the agent cites for them. These
+  decide what survives updates and where your settings are moved from.
+- **How the agent verified it.** It should test on a copy and ask before launching a downloaded
+  program. Trust a recipe less if it was only taken from documentation.
+- **The changed files.** Expect only `App\recipes\`, `bucket\`, and occasionally
+  `bucket\README.md`. Nothing under `Data\` should change.
 
 ## Adding a source without touching the code
 
@@ -218,8 +349,9 @@ default *and keeps receiving updates to it*. See `Data\config.local.example.json
 
 The shipped `RubenFixit` bucket points at this repository's `bucket\` directory. Put manifests
 there for apps that are not in Scoop yet; they become available to `search` and `install` after
-the bucket index refreshes. A clean manifest can later be proposed to Scoop Main or Extras without
-changing the sideloader entry that records the installed folder and preserved data.
+the bucket index refreshes. Each manifest has a matching recipe for its portable setup, so the
+manifest itself can later be proposed to Scoop Main or Extras unchanged; only the recipe is then
+pointed at the new bucket.
 
 The recommended flow is bucket-first: add the manifest, install by bucket name, and let the bucket
 be the update source. The sideloader does not rewrite bucket manifests during `update`; it only
@@ -227,11 +359,10 @@ reads them. This keeps app updates separate from repository writes and credentia
 runs `tools\Update-Bucket.ps1 -Apply` daily and can also be started manually from the Actions tab,
 then commits changed manifests. Once that commit is visible, the next sideloader update sees it.
 
-Bucket manifests can opt into the shared updater with an `x-portable-sideloader` block containing
-the same `provider` and `source` shape used by `apps.json`. Preview changes with
-`tools\Update-Bucket.ps1`; add `-Apply` to write updated `version`, `url`, and `hash` values. GitHub
-asset digests are used when published; otherwise the updater downloads the artifact to calculate
-the SHA-256 before writing it.
+The updater reads each manifest's standard `checkver` and `autoupdate` fields, so manifests stay
+plain Scoop manifests. Preview changes with `tools\Update-Bucket.ps1`; add `-Apply` to write
+updated `version`, `url`, and `hash` values. GitHub asset digests are used when published;
+otherwise the updater downloads the artifact to calculate the SHA-256 before writing it.
 - **`versionPatterns`** — the ordered regex library used to spot a version. First hit wins, so put
   your own at the top. Use `(?: )` for grouping; numbered groups would break the derived regexes.
 - **`hosts`** — ordered rules matched against a download URL to pick a provider. Named captures are
@@ -418,8 +549,13 @@ overwrite path if that app is already managed but has no baseline.
 5. Move the preserved paths aside, delete the old payload, move the new one in, restore them.
 6. Write `.sideload.json`.
 
-Preserved paths come from the Scoop manifest's `persist` field, or from a `preserve` array on the
-app's entry in `apps.json`. That's how VS Code's `data` and Sublime's `Data` survive an update.
+Preserved paths come from, in order: a `preserve` array on the app's entry in `apps.json`, the
+app's [recipe](#recipes), then the Scoop manifest's `persist` field. The first one found is used
+as a whole; lists aren't combined. That's how VS Code's `data` and Sublime's `Data` survive an
+update. A fresh install creates any preserved folder that doesn't exist yet.
+
+If an update would stop keeping a folder that the last install or update kept, `update` names it
+before asking. The pre-update backup still has a copy.
 
 If no hash is published for a source, you get a warning rather than silent trust.
 
@@ -444,10 +580,7 @@ out so you go check the rule rather than assuming all is well. Needs a few runs 
 - [x] `hold` for apps upstream tracks a different edition of
 - [x] `restore` for rolling back from backups
 - [x] `selfManaged` + `bump` for apps that update themselves
-- [ ] Custom rules for the remaining `todo` apps (MiniTool Partition Wizard, PortableRegistrator)
-- [ ] Per-app version normalisers, for sources like Sublime that report `4-4200` vs `4200`
 - [ ] `[AppsRenamed]` / `[AppsHidden]` sync, same mechanism as categories
-- ~~PAF wrapping~~ — dropped; see the categories section for why it would cost more than it gives
 
 ### On the launcher stub
 
@@ -467,7 +600,3 @@ provider and bucket indexing need it; manifest reads are raw files and aren't ra
 ## License
 
 MIT
-
-
-
-
