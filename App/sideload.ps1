@@ -344,8 +344,7 @@ function Invoke-AppInstall {
                     -ExpectedSha256 $Upstream.Hash -TimeoutSec $dlTimeoutSec
 
     $stagingDir = Join-Path $CacheDir "staging\$id"
-    $packageAction = if ([IO.Path]::GetExtension($archive) -eq '.exe') { 'staging' } else { 'extracting' }
-    Write-Host "    $packageAction..." -ForegroundColor DarkGray
+    Write-Host '    preparing installation files...' -ForegroundColor DarkGray
     $extracted = Expand-Package -ArchivePath $archive -DestinationDir $stagingDir -SevenZip $sevenZip
     $payload   = Resolve-PayloadRoot -Dir $extracted
 
@@ -367,6 +366,7 @@ function Invoke-AppInstall {
     if ($IsUpdate -and -not $NoBackup) {
         Write-Host '    backing up...' -ForegroundColor DarkGray
         $backup = Backup-App -AppDir $appDir -BackupRoot $BackupRoot -Id $id
+        if ($backup) { Write-Host "    backup saved to $backup" -ForegroundColor DarkGray }
     }
 
     # No @() wrap here - Get-PreserveList already returns an array, and re-wrapping would nest it.
@@ -375,6 +375,7 @@ function Invoke-AppInstall {
         Write-Host "    preserving: $($preserve -join ', ')" -ForegroundColor DarkGray
     }
 
+    if ($IsUpdate) { Write-Host '    updating program files...' -ForegroundColor DarkGray }
     $kept = Install-Payload -PayloadDir $payload -AppDir $appDir -Preserve $preserve
     Set-SideloadMarker -AppDir $appDir -Id $id -Version $Upstream.Version `
         -Provider (Get-Prop $Entry 'provider') -Url $Upstream.Url -Sha256 $Upstream.Hash
@@ -633,7 +634,6 @@ function Invoke-InstallFromUrl {
             $result = Invoke-AppInstall -Entry $existing -Upstream $up -Root $Root -IsUpdate
             Save-AppManifest -Manifest $Manifest -Path $ManifestPath
             Write-Host "    overwritten $appId with $($result.Version)" -ForegroundColor Green
-            if ($result.Backup) { Write-Host "    backup: $($result.Backup)" -ForegroundColor DarkGray }
             try { Add-AppExecutableToPath -Entry $existing -Root $Root -Prompt }
             catch { Write-Warning "Could not add $appId to PATH: $($_.Exception.Message)" }
         } catch {
@@ -706,7 +706,6 @@ function Invoke-Install {
             $result = Invoke-AppInstall -Entry $existing -Upstream $existingRow.Upstream -Root $Root -IsUpdate
             Save-AppManifest -Manifest $Manifest -Path $ManifestPath
             Write-Host "    overwritten $appId with $($result.Version)" -ForegroundColor Green
-            if ($result.Backup) { Write-Host "    backup: $($result.Backup)" -ForegroundColor DarkGray }
         } catch {
             Write-Host "    FAILED: $($_.Exception.Message)" -ForegroundColor Red
         }
@@ -920,7 +919,6 @@ function Invoke-Update {
                 continue
             }
             Write-Host "    updated to $($result.Version)" -ForegroundColor Green
-            if ($result.Backup) { Write-Host "    backup: $($result.Backup)" -ForegroundColor DarkGray }
             if ($result.RenamedExe) {
                 Write-Host "    ! executable renamed ($($result.RenamedExe))" -ForegroundColor Yellow
                 Write-Host "      the Platform keys categories by exe name, so re-run 'categorize'" -ForegroundColor DarkGray
