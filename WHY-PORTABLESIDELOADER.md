@@ -1,181 +1,144 @@
-# When to Use PortableApps with PortableSideloader Instead of Scoop
+# Why PortableSideloader?
 
-[PortableApps](https://portableapps.com/) and [Scoop](https://github.com/ScoopInstaller/Scoop) both make Windows software easier to manage without relying on traditional system-wide installers, but they optimize for different outcomes.
+[PortableSideloader](README.md) finds, installs, and updates portable apps that aren't in the [PortableApps](https://portableapps.com/) catalog.
 
-Scoop is a command-line installer for Windows. It installs and maintains applications in a user's Windows context, integrates them with the shell, resolves dependencies, and supports repeatable setup through manifests and buckets.
+Adding an app to a PortableApps collection can be as simple as dropping an executable into its own folder. The hard part is everything around that: finding the right portable build, downloading it, unpacking it, and later repeating all of that for every update without losing your settings.
 
-PortableApps treats the application collection as the portable unit. Applications, launchers, and compatible user data can remain together on a local drive, removable drive, or synchronized directory. [PortableSideloader](README.md) extends that model to portable applications that are not maintained by the [official PortableApps catalog](https://portableapps.com/apps).
+PortableSideloader handles those steps by treating [Scoop](https://github.com/ScoopInstaller/Scoop)'s large collection of manifests as a searchable database of portable apps. If a manifest points to a portable build, PortableSideloader can install the app by name and use the same manifest to check for updates. Scoop itself doesn't need to be installed. Custom manifests add apps and portable editions that Scoop doesn't cover.
 
-The choice is mostly about what needs to survive a move:
+This guide explains when that approach makes sense and when Scoop on its own is the better choice. For installation and commands, see the [README](README.md).
 
-- Use Scoop when the goal is to install and maintain software for the current Windows user.
-- Use PortableApps with PortableSideloader when the application collection and its accumulated data need to move or synchronize together.
-- Use both when some applications should travel while others only need clean integration with each system.
+## PortableSideloader vs Scoop?
 
-## The two operating models
+Both tools manage Windows software without traditional installers, so it's reasonable to ask why you wouldn't just use Scoop. To summarize the difference:
+
+- **PortableSideloader** keeps apps *and their data* inside a PortableApps collection that you can copy, sync, or carry on a USB drive.
+- **Scoop** installs apps for one Windows user and connects them to that user's shell.
+
+Here's a quick comparison of the two approaches:
+
+| If you want... | Use |
+|---|---|
+| Apps and their settings to travel together as one folder | PortableApps with PortableSideloader |
+| Clean, per-user installs with good command-line integration | Scoop |
+| Some of each | Both, side by side |
+
+The rest of this guide explains these choices in more detail.
+
 
 ### PortableApps with PortableSideloader
 
-The [PortableApps.com Platform](https://portableapps.com/) provides a menu, a common directory layout, portable launchers, backup support, and conventions for keeping application data with the application. It is designed for local, portable/USB, and cloud-drive use.
+The [PortableApps.com Platform](https://portableapps.com/) provides a menu, a standard folder layout, portable launchers, and backups. It's built for use on a local drive, a USB drive, or a cloud-synced folder.
 
-Applications packaged in the [PortableApps.com Format](https://portableapps.com/development/portableapps.com_format) separate program files from user data. The standard layout places settings and profiles in a `Data\` directory so they can remain intact when the application is updated or moved. The format also defines metadata, icons, launchers, installer behavior, and rules for handling changes made to the host computer.
+Apps packaged in the [PortableApps.com Format](https://portableapps.com/development/portableapps.com_format) (PAF) keep program files and user data apart. Settings and profiles live in a `Data\` folder, so they survive updates and moves. The format also covers metadata, icons, launchers, installers, and how to clean up changes an app makes to the host computer.
 
-PortableSideloader extends this collection model to applications distributed as portable archives, standalone executables, GitHub releases, or other vendor downloads. It records update sources in `Data\apps.json`, compares installed and upstream versions, verifies downloads when hashes are available, preserves configured data paths, and replaces application payloads in the PortableApps directory.
+PortableSideloader brings apps that *aren't* PAF packages into the same collection: portable archives, standalone executables, GitHub releases, and other vendor downloads. For each app, it:
 
-PortableSideloader does not make an application portable by itself. It can preserve known files and directories, but an application may still write to the registry, user profile, credential store, services, drivers, or other system locations. A full PortableApps launcher can handle more application-specific cleanup and path adjustment than a general sideloader.
+- records the update source in `Data\apps.json`
+- compares the installed version with the latest upstream version
+- verifies downloads when a hash is available
+- preserves configured data folders during updates
+- replaces the program files in the PortableApps directory
+
+PortableSideloader can't make a non-portable app portable. It preserves the files and folders it's told about, but an app may still write to the registry, your user profile, the credential store, or other system locations. A full PortableApps launcher can handle that kind of app-specific cleanup. This general-purpose sideloader can't.
 
 ### Scoop
 
-[Scoop describes itself](https://github.com/ScoopInstaller/Scoop) as a command-line installer for Windows. By default, it installs applications for the current user under `%USERPROFILE%\scoop`, avoids many UAC prompts and installer side effects, resolves dependencies, and exposes commands through shims instead of adding every application directory directly to PATH.
+[Scoop](https://github.com/ScoopInstaller/Scoop) is a command-line installer for Windows. By default, it installs apps for the current user under `%USERPROFILE%\scoop`. It avoids most UAC prompts, resolves dependencies, and makes commands available through *shims* (small launcher files in one folder on PATH) instead of adding every app's folder to PATH.
 
-Scoop applications are described by JSON manifests. A manifest can define downloads, hashes, architecture-specific packages, dependencies, shortcuts, commands to expose through shims, update checks, and persistent data. [Buckets](https://github.com/ScoopInstaller/Scoop/wiki/Buckets) are Git repositories containing collections of those manifests, and users can add official, community, or private buckets.
+Each app is described by a JSON manifest that defines downloads, hashes, dependencies, shortcuts, shims, update checks, and data to keep. Manifests are grouped into [buckets](https://github.com/ScoopInstaller/Scoop/wiki/Buckets), which are Git repositories. You can add official, community, or private buckets.
 
-Scoop's [`persist`](https://github.com/ScoopInstaller/Scoop/wiki/Persistent-data) feature keeps selected files and directories across updates by linking them to a stable per-app data directory. This preserves declared application data during package upgrades, although it does not guarantee that every application keeps all of its state inside the Scoop layout.
+Scoop's [`persist`](https://github.com/ScoopInstaller/Scoop/wiki/Persistent-data) feature keeps selected files and folders across updates by linking them to a stable per-app data folder. It only protects the data the manifest declares, though. Apps can still store state elsewhere.
 
-Scoop can use a custom root and its files can be copied or synchronized, but that is not the same experience as a PortableApps collection. Its [folder layout](https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout) includes applications, buckets, persistence data, cache, and shims under the Scoop root, while configuration normally lives under the user's profile. PATH configuration, environment variables, architecture, credentials, and application-specific behavior can still require setup on each computer.
+You can move Scoop to a custom location and copy or sync it, but the result isn't a self-contained collection. Apps, buckets, persisted data, cache, and shims live under the [Scoop root](https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout), while Scoop's own configuration lives in your user profile. PATH, environment variables, and credentials may need to be set up again on each computer.
 
-## Comparison
+## Side-by-side comparison
 
-| Criterion | PortableApps + PortableSideloader | Scoop |
+| | PortableApps + PortableSideloader | Scoop |
 |---|---|---|
-| Primary goal | Maintain a movable application collection | Install and maintain Windows software for a user |
-| Normal scope | A PortableApps directory | A Windows user profile |
-| Default location | `PortableApps\PortableApps` within the Platform directory | `%USERPROFILE%\scoop` |
-| Administrative access | Usually unnecessary, although individual apps may still require elevation | Usually unnecessary for user installs; global installs require elevation |
-| Application discovery | Official PortableApps catalog plus sideloader sources and buckets | Official, community, and private Scoop buckets |
-| Updates | PortableApps updater for official packages; PortableSideloader for managed custom apps | Manifest-driven installs and updates through Scoop |
-| Application data | Travels naturally when contained by a PAF launcher or configured preservation rules | Declared `persist` paths survive upgrades inside the Scoop layout |
-| Shell integration | Optional direct PATH entries that may need refreshing after a move | Shims and manifest-defined environment changes |
-| Menu integration | Native PortableApps menu integration | Shortcuts can be created, but there is no PortableApps-style collection menu |
-| Moving to another computer | Strong when apps and data are genuinely portable | Possible, but user configuration and shell integration may need repair |
-| USB use | A primary use case | Possible with deliberate setup, but not the default model |
-| Cloud synchronization | Natural for a closed application collection; apps should be closed before syncing | Possible with a fixed layout; avoid concurrent updates and account for profile-level configuration |
-| Reproducible setup | Reproduces a lived-in collection, including compatible settings and profiles | Reproduces a clean application set well through manifests, buckets, export/import, and scripts |
-| Best fit | Applications and data that should travel together | Applications that should be installed cleanly for each Windows user |
+| **Main goal** | Maintain an app collection that can move | Install software for a Windows user |
+| **Default location** | `PortableApps\` inside the Platform folder | `%USERPROFILE%\scoop` |
+| **Admin rights** | Usually not needed (some apps may still ask) | Not needed for user installs; needed for global installs |
+| **Where apps come from** | Official PortableApps catalog, plus Scoop and custom buckets | Official, community, and private Scoop buckets |
+| **Updates** | PortableApps updater for official apps; PortableSideloader for the rest | Scoop, driven by manifests |
+| **App data** | Travels with the app when a PAF launcher or preservation rule covers it | Declared `persist` paths survive updates |
+| **Command line** | Optional PATH entries, which may need refreshing after a move | Shims and manifest-defined environment settings |
+| **Menu** | PortableApps menu | Start menu shortcuts only |
+| **Moving to another PC** | Works well when apps and data are truly portable | Possible, but user config and shell setup may need repair |
+| **USB and cloud sync** | A primary use case (close apps before syncing) | Possible with careful setup; not the default |
+| **What it reproduces** | Your working setup, including settings and profiles | A clean, declared set of apps |
 
-Both approaches are reproducible, but they reproduce different things. PortableApps is good at carrying an environment with its history: preferences, profiles, extensions, templates, and other application data. Scoop is good at rebuilding a declared set of applications without carrying previous use and configuration unless that data is deliberately preserved or restored.
+That last row is the key difference. Both approaches are reproducible, but they reproduce different things. PortableApps carries your environment along with its history: preferences, profiles, extensions, and templates. Scoop rebuilds a known list of apps from scratch, without previous settings unless you restore them yourself.
 
-## Use PortableApps with PortableSideloader when
+## When to use PortableApps with PortableSideloader
 
-### The collection itself needs to move
+- **The collection needs to move.** You want a folder you can copy, sync, or carry on a USB drive and use right away on another computer. Common examples:
+  - keeping the same GUI apps and settings on several computers
+  - carrying a troubleshooting toolkit on a USB drive
+  - syncing your apps through OneDrive, Nextcloud, or another sync service
+  - using apps on a computer where installing software needs admin approval
+- **You already have a PortableApps collection.** If your apps and data are already organized, switching to another package manager gains little. PortableSideloader adds updates to the layout you already have.
+- **An app is portable but not in the official catalog.** The PortableApps updater only covers its own catalog. If a vendor ships a usable portable build but there's no PAF package, PortableSideloader handles version checks, downloads, data preservation, and replacement.
+- **You want to pick up where you left off.** A synced collection carries your actual browser profile, editor settings, templates, and library state, so you don't have to set them up again on each computer.
 
-PortableApps is the stronger choice when a directory should be copied, carried on a removable drive, or synchronized to another computer and remain useful with little additional setup. The PortableApps menu and launchers move with the applications, and compatible application data can move with them.
+## When to use Scoop
 
-Typical examples include:
+- **The app only needs to work for you on this computer.** Scoop installs, updates, and removes software quickly and without most installer prompts. It's a good default when you don't need to carry the app elsewhere.
+- **Command-line integration matters most.** Shims put command-line tools on PATH without listing every app folder. Manifests can also set aliases, environment variables, and dependencies. That's cleaner than pointing PATH into a folder that might move.
 
-- keeping the same GUI applications and settings on multiple computers;
-- carrying a troubleshooting or field-service toolkit on removable storage;
-- synchronizing a personal application collection through OneDrive, Nextcloud, or another file-sync service;
-- using applications on a computer where traditional installation requires administrator approval;
-- preserving configured profiles, extensions, templates, or other working data with the application.
+  Git is a good example. Portable Git is useful in a toolkit that travels, but if you mostly use Git from terminals, editors, and build tools on one computer, Scoop is more convenient.
+- **You want a clean, repeatable setup.** Scoop can rebuild your app list from manifests, buckets, scripts, or its [`export` and `import` commands](https://github.com/ScoopInstaller/Scoop/wiki/Commands). You restore app data separately, or let `persist` keep it.
+- **A good Scoop manifest already exists.** Then you don't have to maintain your own version checks, download URLs, hashes, or extraction rules.
 
-### PortableApps already contains the working environment
+## Using both
 
-Replacing an established PortableApps collection with another package manager may provide little benefit if the applications and their data are already arranged correctly. PortableSideloader adds update automation to that existing layout without requiring the collection to be rebuilt around a different tool.
+PortableApps and Scoop work fine on the same computer. A practical split:
 
-### An application is portable but missing from the official catalog
+- **PortableApps with PortableSideloader** for GUI apps, portable utilities, and anything whose data should travel.
+- **Scoop** for command-line tools and apps that benefit from shims, dependencies, and per-user integration.
 
-The official PortableApps updater maintains applications in its own catalog. PortableSideloader is useful when a vendor provides a suitable portable archive or executable, but no official PAF package exists. It supplies the missing version-check, download, preservation, and replacement workflow.
+This isn't a strict GUI-versus-command-line rule. Some GUI apps fit Scoop better, and a command-line tool may belong in a portable toolkit. Ask yourself whether the app should be set up on each computer or carried with the collection.
 
-### Continuing from the same application state matters
+## When neither approach makes an app portable
 
-PortableApps is especially useful when reproducing previous use is a benefit rather than a liability. A synchronized collection can carry the actual browser profile, editor configuration, templates, media library state, or other compatible data instead of rebuilding those settings on every computer.
+Some software depends on drivers, services, shell extensions, machine certificates, hardware-specific settings, license activation, or files outside its own folder. Putting it in PortableApps or installing it with Scoop doesn't remove those dependencies.
 
-## Use Scoop when
+For apps that need deep Windows integration, use the normal installer or the vendor's recommended deployment method. Only manage an app with PortableSideloader once you understand how it behaves and where it stores data.
 
-### Software should be installed for the current user
+Anything registered with Windows also reduces portability. PATH entries, file associations, shortcuts, protocol handlers, and credentials belong to the Windows user or computer, not to the collection. PortableSideloader can add and remove PATH entries, but you may need to refresh them if the collection moves to a different drive letter or folder.
 
-Scoop provides a concise workflow for installing, updating, and removing software without most traditional installer prompts. It is a good default when the application only needs to work for the current user and there is no requirement to carry the installed directory to another computer.
+## What about syncing a Scoop folder?
 
-### Shell integration matters more than collection portability
+Syncing a Scoop installation can work, especially if every computer uses the same path, drive letter, architecture, and user settings. You'd sync `apps`, `buckets`, `persist`, and `shims`, and either sync or rebuild the download cache.
 
-Scoop's shims make command-line programs available without adding each application's installation directory to PATH. Manifests can also define aliases, environment variables, dependencies, and additional PATH entries. This is usually cleaner than maintaining direct PATH entries into a movable PortableApps directory.
+Each Windows user still needs the Scoop root, shim folder, and profile settings configured correctly. You also need to make sure Scoop and its apps never update on two computers at the same time. That's manageable for a carefully controlled personal setup, but it takes more per-computer setup than moving a PortableApps folder.
 
-Git is a good example. Portable Git can be useful when it must travel with a toolkit, but a Scoop-managed Git installation is generally more convenient when Git is primarily used from PowerShell, Command Prompt, terminals, editors, and build tools on that computer.
+PortableSideloader is for people who already use the PortableApps layout and want an easier way to find, install, and update additional portable apps in it.
 
-### A clean, repeatable setup is preferred
+## Summary
 
-Scoop is well suited to rebuilding an application set from manifests, buckets, scripts, or its [`export` and `import` commands](https://github.com/ScoopInstaller/Scoop/wiki/Commands). This favors a known clean state. Application data can be restored separately or retained through manifest `persist` rules when appropriate.
+Use **PortableApps with PortableSideloader** when apps and their data should travel together as a working collection.
 
-### The application already has a well-maintained Scoop manifest
+Use **Scoop** when apps should be installed cleanly for each Windows user, especially when shims, dependencies, and a repeatable clean setup matter.
 
-Using an existing Scoop manifest avoids maintaining a private version check, download URL, hash, and extraction rule. Scoop's larger manifest ecosystem is a practical advantage when collection portability is not required.
-
-## Use both when the split is useful
-
-PortableApps and Scoop can coexist on the same computer. A practical division is:
-
-- PortableApps with PortableSideloader for GUI applications, portable utilities, and data that should travel with the collection.
-- Scoop for command-line tools and other applications that benefit from shims, dependencies, and user-context integration.
-
-This is not a requirement to divide applications by interface. A GUI application may fit Scoop better, and a command-line utility may belong in a portable field toolkit. The deciding factor is whether the application should be integrated into each Windows user environment or carried as part of the collection.
-
-## Cases where neither approach guarantees portability
-
-Some software depends on drivers, services, shell extensions, machine certificates, hardware-specific configuration, licensed activation, or files stored outside its managed directory. Neither extracting such software into PortableApps nor installing it through Scoop removes those dependencies.
-
-Use a normal installer or the vendor's supported deployment method when the application requires deep Windows integration. PortableSideloader should only manage an application after its portable behavior and data locations are understood.
-
-External integration also reduces portability. Direct PATH entries, file associations, shortcuts, protocol handlers, and credentials belong to the Windows user or machine rather than the collection. PortableSideloader can add and remove PATH entries, but they may need to be refreshed when the collection moves to another drive letter or directory.
-
-## Maintaining an app that is missing from PortableApps
-
-There are four practical options, typically ordered from least to most effort:
-
-| Option | Typical effort | Best fit |
-|---|---|---|
-| Maintain a private entry in `Data\apps.json` | Lowest | A personal app, licensed edition, experimental rule, or immediate local need |
-| Contribute a Scoop-compatible manifest to the PortableSideloader bucket | Low | An app useful to other PortableSideloader users or multiple installations |
-| Contribute a manifest to a Scoop bucket | Medium | An app that fits Scoop's installation model and is useful to its broader community |
-| Create and contribute a PortableApps PAF package | Highest | A genuinely portable and legally distributable app worth full PortableApps integration |
-
-A local `apps.json` entry is the fastest option because there is no contribution process. Moving the entry into [PortableSideloader's included bucket](bucket/) makes it searchable and reusable while retaining PortableSideloader-specific providers and preservation behavior.
-
-Contributing to Scoop makes sense when the application is broadly useful outside PortableApps. Scoop already has conventions for [`checkver`, `autoupdate`, hashes, architecture, dependencies, shims, and persistence](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests).
-
-Creating a proper PAF package provides the deepest PortableApps integration, but it is substantially more work. A package normally needs launcher configuration, `AppInfo` metadata, icons, installer configuration, default data, portability testing, release packaging, and continued compatibility work. PortableApps.com provides the [format, launcher, installer, template, and development resources](https://portableapps.com/development) needed for that process.
-
-These options can be progressive. An application can begin as a private entry, move into the PortableSideloader bucket after it is proven, and later be contributed to Scoop or packaged for PortableApps when the broader maintenance effort is justified.
-
-## Why PortableSideloader exists
-
-PortableSideloader was built for an existing PortableApps collection that already contained manually sideloaded applications. The missing capability was not application installation in general; it was repeatable updates for those applications without abandoning the PortableApps layout.
-
-It therefore focuses on a narrow gap:
-
-1. Keep applications inside the PortableApps collection and visible through its menu.
-2. Retain the ability to move or synchronize the collection.
-3. Add repeatable update rules for applications outside the official catalog.
-4. Preserve application data where the software supports it.
-5. Avoid requiring every personal or niche application to become a full PAF package.
-
-PortableSideloader maintains a local app registry, resolves upstream versions, downloads and verifies payloads, preserves configured paths, and replaces application directories under the PortableApps root. It adds package-management behavior to a portable collection without claiming to replace Scoop as a general Windows installer.
-
-## What about synchronizing Scoop?
-
-A synchronized Scoop installation is possible, especially when each computer uses the same root path, drive letter, architecture, and user configuration. The Scoop root can include `apps`, `buckets`, `persist`, and `shims`; the download cache can either be synchronized or recreated.
-
-Each Windows user still needs the Scoop root, shim directory, and profile-level configuration set correctly. Synchronization also needs to avoid applications or Scoop updating on two computers at once. This can be manageable for a controlled personal setup, but it requires more host setup than using a PortableApps collection as the transferable unit.
-
-The existence of that option does not make PortableSideloader unnecessary. PortableSideloader is useful when PortableApps is already the collection being maintained and the goal is to automate its missing update path. A Scoop synchronization tool would solve a related but different problem.
-
-## Conclusion
-
-PortableApps with PortableSideloader is the better fit when applications and compatible user data should travel together as a working collection. Scoop is the better fit when applications should be installed and integrated cleanly for each Windows user, especially when shims, dependencies, and repeatable clean setup are valuable.
-
-Neither is universally better. The deciding question is whether the durable unit should be the application collection or the Windows user environment.
+Neither is better in every case. The deciding question is: should the thing you keep be the app collection, or the Windows user's environment?
 
 ## Further reading
 
+**PortableApps**
+
 - [PortableApps.com Platform](https://portableapps.com/)
-- [PortableApps.com Platform support and backup behavior](https://portableapps.com/support/platform)
+- [Platform support and backups](https://portableapps.com/support/platform)
 - [What is a portable app?](https://portableapps.com/about/what_is_a_portable_app)
-- [PortableApps.com development resources](https://portableapps.com/development)
+- [Development resources](https://portableapps.com/development)
 - [PortableApps.com Format specification](https://portableapps.com/development/portableapps.com_format)
 - [PortableApps.com Format directory layout](https://portableapps.com/manuals/PortableApps.comLauncher/ref/paf/layout.html)
-- [Scoop project overview](https://github.com/ScoopInstaller/Scoop)
-- [Scoop app manifests](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests)
-- [Scoop buckets](https://github.com/ScoopInstaller/Scoop/wiki/Buckets)
-- [Scoop persistent data](https://github.com/ScoopInstaller/Scoop/wiki/Persistent-data)
-- [Scoop folder layout](https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout)
-- [Scoop commands, including export and import](https://github.com/ScoopInstaller/Scoop/wiki/Commands)
+
+**Scoop**
+
+- [Project overview](https://github.com/ScoopInstaller/Scoop)
+- [App manifests](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests)
+- [Buckets](https://github.com/ScoopInstaller/Scoop/wiki/Buckets)
+- [Persistent data](https://github.com/ScoopInstaller/Scoop/wiki/Persistent-data)
+- [Folder layout](https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout)
+- [Commands, including export and import](https://github.com/ScoopInstaller/Scoop/wiki/Commands)
