@@ -1,0 +1,9 @@
+{
+  "name": "UsbTreeView",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "usb-tree-view" },
+  "exe": "UsbTreeView.exe",
+  "preserve": ["UsbTreeView.ini"],
+  "category": "Utilities",
+  "notes": "Keeps its settings in UsbTreeView.ini next to UsbTreeView.exe, so it runs portably without setup."
+}

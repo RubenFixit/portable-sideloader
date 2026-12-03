@@ -15,13 +15,6 @@
   "checkver": {
     "github": "https://github.com/joaomgcd/Tasker-Permissions"
   },
-  "x-portable-sideloader": {
-    "provider": "github",
-    "source": {
-      "repo": "joaomgcd/Tasker-Permissions",
-      "assetPattern": "^tasker_permissions_portable\\.exe$"
-    }
-  },
   "autoupdate": {
     "url": "https://github.com/joaomgcd/Tasker-Permissions/releases/download/v$version/tasker_permissions_portable.exe"
   }

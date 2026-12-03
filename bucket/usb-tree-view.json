@@ -16,12 +16,7 @@
     "url": "https://www.uwe-sieber.de/usbtreeview_e.html",
     "regex": "USB Device Tree Viewer V(?<version>[0-9.]+)"
   },
-  "x-portable-sideloader": {
-    "provider": "url",
-    "source": {
-      "watchUrl": "https://www.uwe-sieber.de/usbtreeview_e.html",
-      "versionPattern": "USB Device Tree Viewer V(?<version>[0-9.]+)",
-      "urlTemplate": "https://www.uwe-sieber.de/files/UsbTreeView_x64.zip"
-    }
+  "autoupdate": {
+    "url": "https://www.uwe-sieber.de/files/UsbTreeView_x64.zip"
   }
 }

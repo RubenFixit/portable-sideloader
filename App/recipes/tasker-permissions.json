@@ -1,0 +1,8 @@
+{
+  "name": "Tasker Permissions",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "tasker-permissions" },
+  "exe": "tasker_permissions_portable.exe",
+  "category": "Utilities",
+  "notes": "A single program file with no portable mode. It keeps browser-engine cache and local storage in %APPDATA%\\com.joaomgcd.taskerpermissions, which stays on each computer."
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Libation",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "libation-chardonnay" },
+  "exe": "Libation.exe",
+  "preserve": ["appsettings.json"],
+  "category": "Music and Video",
+  "notes": "appsettings.json records where your Libation Files folder is (default %USERPROFILE%\\Libation), which holds settings, the library database and account tokens. That folder stays outside PortableApps, and the tokens are encrypted with a key tied to this Windows user, so sign in again on another computer."
+}

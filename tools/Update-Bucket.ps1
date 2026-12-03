@@ -4,9 +4,11 @@
     Check or update manifests in the personal Scoop-compatible bucket.
 
 .DESCRIPTION
-    Reuses portable-sideloader's existing GitHub and URL providers. Manifests opt in with an
-    x-portable-sideloader object containing provider and source fields. Without -Apply this is a
-    report only; -Apply writes version, url and hash changes back to the manifest JSON.
+    Reads each manifest's standard Scoop checkver and autoupdate fields and checks them with
+    portable-sideloader's GitHub and URL providers, so manifests stay plain Scoop manifests.
+    Supports the common subset: checkver "github" (string or object) or checkver url + regex,
+    and an autoupdate url using $version. Without -Apply this is a report only; -Apply writes
+    version, url and hash changes back to the manifest JSON.
 
 .EXAMPLE
     .\tools\Update-Bucket.ps1
@@ -51,6 +53,58 @@ function Get-ArtifactSha256 {
     }
 }
 
+function Get-UpdateSource {
+    <#
+        Translates a manifest's checkver and autoupdate into a provider and source. Returns $null
+        when the manifest has no checkver, and throws for forms this tool doesn't support, rather
+        than guessing.
+    #>
+    param([Parameter(Mandatory)]$Json)
+
+    $checkver = Get-Prop $Json 'checkver'
+    if (-not $checkver) { return $null }
+
+    if (Get-Prop $Json 'architecture') {
+        throw 'architecture-specific manifests are not supported by this tool yet'
+    }
+    $template = [string](Get-Prop (Get-Prop $Json 'autoupdate') 'url')
+    if (-not $template) { throw 'checkver needs an autoupdate url to build the download URL' }
+    if (($template -replace '\$version', '') -match '\$\w+') {
+        throw "autoupdate url uses a variable other than `$version: $template"
+    }
+
+    # checkver: "github" uses the homepage; checkver.github names the repository URL.
+    $github = if ($checkver -is [string]) {
+        if ($checkver -ne 'github') { throw "unsupported checkver '$checkver'" }
+        [string](Get-Prop $Json 'homepage')
+    } else { [string](Get-Prop $checkver 'github') }
+
+    if ($github) {
+        if ($github -notmatch 'github\.com/(?<repo>[^/]+/[^/#?]+)') { throw "not a GitHub repository URL: $github" }
+        $repo = $Matches['repo'] -replace '\.git$', ''
+        # Match the release asset by the template's file name, so the provider can return the
+        # digest GitHub publishes for it.
+        $leaf = ($template -split '/')[-1]
+        $assetPattern = '^' + ([regex]::Escape($leaf) -replace '\\\$version', '.+') + '$'
+        return [pscustomobject]@{
+            Provider = 'github'
+            Source   = [pscustomobject]@{ repo = $repo; assetPattern = $assetPattern }
+            Template = $template
+        }
+    }
+
+    $watch = [string](Get-Prop $checkver 'url')
+    $regex = [string](Get-Prop $checkver 'regex')
+    if ($watch -and $regex) {
+        return [pscustomobject]@{
+            Provider = 'url'
+            Source   = [pscustomobject]@{ watchUrl = $watch; versionPattern = $regex; urlTemplate = $template.Replace('$version', '{version}') }
+            Template = $template
+        }
+    }
+    throw 'unsupported checkver; expected "github", { "github": ... }, or { "url": ..., "regex": ... }'
+}
+
 $changed = 0
 $skipped = 0
 $failed = 0
@@ -58,18 +112,17 @@ $failed = 0
 foreach ($file in $files) {
     try {
         $json = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-        $meta = Get-Prop $json 'x-portable-sideloader'
-        if (-not $meta) {
-            Write-Host ("  {0,-34} skipped (no x-portable-sideloader source)" -f $file.BaseName) -ForegroundColor DarkGray
+        $update = Get-UpdateSource -Json $json
+        if (-not $update) {
+            Write-Host ("  {0,-34} skipped (no checkver)" -f $file.BaseName) -ForegroundColor DarkGray
             $skipped++
             continue
         }
 
-        $provider = [string](Get-Prop $meta 'provider')
-        $source = Get-Prop $meta 'source'
-        if (-not $provider -or -not $source) { throw 'metadata needs provider and source' }
-
-        $latest = Get-LatestVersion -Provider $provider -Source $source -TimeoutSec $TimeoutSec
+        $latest = Get-LatestVersion -Provider $update.Provider -Source $update.Source -TimeoutSec $TimeoutSec
+        if (-not $latest.Version) { throw 'no version found' }
+        # The download URL always comes from autoupdate, as Scoop would build it.
+        $latest | Add-Member -NotePropertyName Url -NotePropertyValue ($update.Template.Replace('$version', [string]$latest.Version)) -Force
         $current = [string](Get-Prop $json 'version')
         $sameVersion = $current -eq [string]$latest.Version
         $hash = if ($latest.Hash) { [string]$latest.Hash } else { [string](Get-Prop $json 'hash') }
