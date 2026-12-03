@@ -17,30 +17,91 @@ $script:CompareFields = @('provider', 'source', 'exe', 'preserve', 'category', '
 $script:RecipeCache   = $null
 $script:RecipeWarned  = @{}
 
+function Get-RemoteRecipeCatalog {
+    $path = Join-Path $CacheDir 'recipes.json'
+    if (-not $Refresh -and (Test-Path -LiteralPath $path)) {
+        try {
+            $file = Get-Item -LiteralPath $path
+            if (([datetime]::UtcNow - $file.LastWriteTimeUtc).TotalHours -lt $bucketCacheHrs) {
+                $catalog = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($catalog -isnot [pscustomobject]) { throw 'Invalid recipe catalog' }
+                return $catalog
+            }
+        } catch { Write-Verbose "Refetching unreadable recipe catalog: $_" }
+    }
+
+    $repo = 'RubenFixit/portable-sideloader'
+    $api = "https://api.github.com/repos/$repo"
+    try {
+        $request = @{ Headers = Get-RequestHeaders -GitHubApi; TimeoutSec = $TimeoutSec; ErrorAction = 'Stop' }
+        $tree = Invoke-RestMethod "$api/git/trees/main?recursive=1" @request
+        if ($tree.truncated) { throw 'Incomplete GitHub tree' }
+        $entries = [ordered]@{}
+        foreach ($node in $tree.tree) {
+            if ($node.type -ne 'blob' -or $node.path -notmatch '^App/recipes/([^/]+)\.json$') { continue }
+            $key = $Matches[1].ToLowerInvariant()
+            $blob = Invoke-RestMethod "$api/git/blobs/$($node.sha)" @request
+            $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+            $entries[$key] = $json.TrimStart([char]0xfeff) | ConvertFrom-Json -ErrorAction Stop
+            if ($entries[$key] -isnot [pscustomobject]) { throw "Invalid recipe '$key'" }
+        }
+    } catch {
+        Write-Warning "Using bundled recipes because the GitHub catalog could not be loaded: $_"
+        return $null
+    }
+
+    $temp = Join-Path $CacheDir ([IO.Path]::GetRandomFileName())
+    try {
+        [IO.Directory]::CreateDirectory($CacheDir) | Out-Null
+        $entries | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $temp -Encoding UTF8 -ErrorAction Stop
+        Move-Item -LiteralPath $temp -Destination $path -Force -ErrorAction Stop
+    } catch { Write-Warning "Could not cache shipped recipes: $_" }
+    finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp } }
+    return [pscustomobject]$entries
+}
+
+function Add-RecipeRecord {
+    param($Catalog, $Key, $Data, $Origin, $Path, [version]$ClientVersion)
+    $requirement = $Data.PSObject.Properties['minVersion']
+    if ($requirement) {
+        $minimum = $null
+        if (-not [version]::TryParse([string]$requirement.Value, [ref]$minimum) -or $minimum -gt $ClientVersion) {
+            Write-Warning "Skipping $Origin recipe '$Key' (minVersion '$($requirement.Value)', running $ClientVersion)."
+            return
+        }
+    }
+    $Catalog[$Key] = [pscustomobject]@{
+        Key = $Key
+        Origin = $Origin
+        Path = $Path
+        Data = $Data
+        Migrations = Get-RecipeMigrationList -Data $Data -Key $Key
+    }
+}
+
 function Get-AllRecipes {
-    # Returns a hashtable of lowercase recipe name -> recipe. Loaded once per run.
     if ($null -ne $script:RecipeCache) { return $script:RecipeCache }
 
     $all = @{}
-    # Private recipes load last so they replace shipped ones with the same name.
-    foreach ($dir in @($script:ShippedRecipeDir, $script:PrivateRecipeDir)) {
-        if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
+    $versionFile = Join-Path (Split-Path -Parent $script:ShippedRecipeDir) 'VERSION'
+    $clientVersion = [version](Get-Content -LiteralPath $versionFile -Raw).Trim()
+    $remote = Get-RemoteRecipeCatalog
+    $dirs = @($script:PrivateRecipeDir)
+    if ($null -eq $remote) {
+        $dirs = @($script:ShippedRecipeDir) + $dirs
+    } else {
+        foreach ($recipe in $remote.PSObject.Properties) {
+            Add-RecipeRecord $all $recipe.Name $recipe.Value 'shipped' "App/recipes/$($recipe.Name).json" $clientVersion
+        }
+    }
+    foreach ($dir in $dirs) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
         $origin = if ($dir -eq $script:PrivateRecipeDir) { 'private' } else { 'shipped' }
         foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter *.json -File)) {
             try {
-                $data = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-            } catch {
-                Write-Warning "Ignoring unreadable recipe $($file.FullName): $($_.Exception.Message)"
-                continue
-            }
-            $key = $file.BaseName.ToLowerInvariant()
-            $all[$key] = [pscustomobject]@{
-                Key        = $key
-                Origin     = $origin
-                Path       = $file.FullName
-                Data       = $data
-                Migrations = Get-RecipeMigrationList -Data $data -Key $key
-            }
+                $data = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                Add-RecipeRecord $all $file.BaseName.ToLowerInvariant() $data $origin $file.FullName $clientVersion
+            } catch { Write-Warning "Ignoring unreadable recipe $($file.FullName): $_" }
         }
     }
     $script:RecipeCache = $all

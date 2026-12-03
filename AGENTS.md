@@ -77,6 +77,7 @@ Create `App\recipes\<name>.json`. The file name, in lowercase, is what users typ
 | Field | Rules |
 |---|---|
 | `name` | Display name. |
+| `minVersion` | Optional numeric PortableSideloader version, for example `"0.2.0"`. Set it when a recipe depends on a newer script feature. Recipe-only changes can ship from main without a release. |
 | `provider`, `source` | Where to download. For a Scoop manifest: `scoop` with `bucket` and `manifest`. `github` and `url` sources use the same shape as `Data\apps.example.json`. An installed app is offered the recipe when its provider and source match exactly. |
 | `exe` | The main program, relative to the app folder. Used for version detection, the menu, and checking whether the app is running. |
 | `preserve` | Paths inside the app folder that hold user data and must survive updates. A fresh install creates any missing entry that has no file extension, as an empty folder. |

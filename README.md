@@ -147,8 +147,14 @@ worth it.
 
 A recipe is a vetted portable setup for one app: where to download it, which folders to keep
 across updates, and where the app keeps its settings when it isn't installed portably. It layers
-on top of a download source, such as a Scoop manifest, without copying it. Shipped recipes live
-in `App\recipes\`; your own go in `Data\recipes\` and replace a shipped recipe with the same name.
+on top of a download source, such as a Scoop manifest, without copying it. PortableSideloader fetches shipped recipes
+from `App\recipes\` on GitHub and caches them for `bucketCacheHours` (24 hours by default).
+Use `-Refresh` to fetch them again immediately. If a fetch fails, it uses the recipes bundled
+with your installation. Your own recipes in `Data\recipes\` take precedence.
+
+A recipe can specify `minVersion`, the earliest PortableSideloader version that supports its
+settings. The script skips recipes that require a newer version or specify an invalid minimum.
+Recipes without this field work with any version that supports recipe discovery.
 
 ```json
 {
