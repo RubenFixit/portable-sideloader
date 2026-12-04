@@ -79,7 +79,9 @@ Useful flags: `-DryRun`, `-Yes`, `-AddToPath`, `-Remove`, `-KeepData`, `-NoBacku
 
 Add `-Interactive` to `search` or `find` to browse the same results in the same order. Use **Up/Down** to move, **Right** to open details, and **Left** to go back or exit from the results. **Enter**, **Esc**, and **Q** also work. The details view shows the full package ID if the result row is clipped. The picker uses a terminal that supports virtual terminal output. Redirected input or output uses the plain list.
 
-From either the result list or details, **C** copies the selected package ID and **B** opens the homepage, official app page, or install guide when available. **I** opens the normal install flow for a recipe or Scoop package. A Scoop package with one matching recipe uses that recipe. PortableApps.com catalog results link to their official app pages.
+From either the result list or details, **C** copies the selected package ID and **B** opens the homepage, official app page, or install guide when available. **I** opens the install flow for the selected package. A Scoop package with one matching recipe uses that recipe.
+
+Install an official PortableApps.com listing with `install portableapps/<directory-name>`, for example `install portableapps/7-zip_portable`. PortableSideloader downloads the default `.paf.exe` from the public app page, verifies the published SHA-256, and opens the official wizard with your PortableApps folder selected. You can also supply the matching downloaded installer with `-Package <path>`. If you choose to launch the app at the end of setup, it can stay open after the CLI returns. The Platform owns the installed package and handles its updates.
 
 `adopt <folder> [source]` registers a folder you already have. The source can be a recipe name, a Scoop manifest such as `Main/git`, or a direct download URL. Omit it to review a suggested source or choose one yourself. For a Scoop manifest, PortableSideloader shows the download and the paths the manifest keeps before you register. If you add paths, it saves the combined list in your app settings. When `install` finds an existing folder, it warns you and opens the adoption workflow with the selected source.
 
@@ -440,7 +442,7 @@ Silent failure is this design's main weakness: a broken regex looks exactly like
 ### PortableApps.com support
 
 1. **Search and show.** Search the public PortableApps.com App Directory alongside recipes and Scoop manifests, with links to the official app pages. Read installed package details from `App\AppInfo\appinfo.ini`. Use the folder to distinguish installed copies that share an AppID.
-2. **Install, categorize, and remove.** Use the official `.paf.exe` installer for setup and the Platform's menu settings for categories. Preview the folder before removing a package and preserve its `Data` folder by default. Read app metadata directly from the package so there is no extra registry entry to maintain.
+2. **Install, categorize, and remove.** Installation uses the official `.paf.exe` wizard. Next, use the Platform's menu settings for categories and add a removal preview that preserves the package's `Data` folder by default. Read app metadata directly from the package so there is no extra registry entry to maintain.
 3. **Review updates.** Keep using the Platform to apply updates. Explore a read-only version check if the public metadata supports it. Consider CLI upgrades if they make batch maintenance easier or benchmarks show a worthwhile speed gain. Measure catalog lookup, download, and install time separately.
 
 Keep PowerShell 5.1 and 7 support for this work. Revisit a compiled CLI if a standalone binary becomes a requirement or measurements show the runtime is limiting performance.

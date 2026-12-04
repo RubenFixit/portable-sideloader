@@ -155,6 +155,10 @@ function Write-Head {
     Write-Host ''
 }
 
+function Write-MenuRefreshHint {
+    Write-Host '    If the app does not appear in the PortableApps menu, choose Apps > Refresh App Icons.' -ForegroundColor DarkGray
+}
+
 function Confirm-Action {
     param([string]$Prompt, [switch]$DefaultYes)
     if ($Yes) { return $true }
@@ -639,16 +643,20 @@ function Get-SearchResultDetails {
 function Get-SearchActions {
     param($Result, $Manifest, [string]$Root)
 
-    if ($Result.Source -in 'Recipe', 'Scoop') {
+    if ($Result.Source -in 'Recipe', 'Scoop', 'PortableApps.com') {
         $recipe = if ($Result.Source -eq 'Recipe') { $Result.Data }
-                  elseif ($Result.MatchingRecipes -and $Result.MatchingRecipes.Count -eq 1) { $Result.MatchingRecipes[0] }
-        $label = if (-not $recipe) { 'Install manifest' }
+                  elseif ($Result.Source -eq 'Scoop' -and $Result.MatchingRecipes -and $Result.MatchingRecipes.Count -eq 1) {
+                      $Result.MatchingRecipes[0]
+                  }
+        $label = if ($Result.Source -eq 'PortableApps.com') { 'Install' }
+                 elseif (-not $recipe) { 'Install manifest' }
                  elseif ((Get-Prop $recipe.Data 'provider') -eq 'guided') { 'Install instructions' }
                  else { 'Install with recipe' }
         @{
             Key        = 'I'
             Label      = $label
             ExitPicker = $true
+            Source     = $Result.Source
             Recipe     = $recipe
             Package    = $Result.Data
             Manifest   = $Manifest
@@ -657,6 +665,8 @@ function Get-SearchActions {
                 param($Action)
                 if ($Action.Recipe) {
                     Invoke-InstallFromRecipe -Manifest $Action.Manifest -Root $Action.Root -Recipe $Action.Recipe
+                } elseif ($Action.Source -eq 'PortableApps.com') {
+                    Invoke-InstallPortableAppsPackage -Root $Action.Root -Listing $Action.Package
                 } else {
                     Invoke-InstallFromManifest -Manifest $Action.Manifest -Root $Action.Root -Chosen $Action.Package
                 }
@@ -785,13 +795,19 @@ function Get-AppDirectoryPackageDetails {
     }
 }
 
+function Find-AppDirectoryEntry {
+    param([string]$Term)
+
+    $query = $Term -replace '^portableapps/', ''
+    Get-AppDirectoryCatalog | Where-Object { $_.Slug -eq $query -or $_.Name -eq $query }
+}
+
 function Show-AvailablePackage {
     param([string]$Term)
 
     if ($PortableApps -or $Term -match '^portableapps/') {
-        $query = $Term -replace '^portableapps/', ''
-        $apps = @(Get-AppDirectoryCatalog | Where-Object { $_.Slug -eq $query -or $_.Name -eq $query })
-        if (-not $apps.Count) { Write-Warning "No PortableApps.com entry matches '$query'. Use search '$query' -PortableApps."; return }
+        $apps = @(Find-AppDirectoryEntry -Term $Term)
+        if (-not $apps.Count) { Write-Warning "No PortableApps.com entry matches '$Term'. Use search -PortableApps to find the package."; return }
         foreach ($app in $apps) { Write-PackageDetails -Details (Get-AppDirectoryPackageDetails -Package $app) }
         return
     }
@@ -1013,6 +1029,7 @@ function Invoke-InstallFromUrl {
     Write-Host ''
     Write-Host "    installed $appId $($result.Version)" -ForegroundColor Green
     Write-Host "    registered in $ManifestPath" -ForegroundColor DarkGray
+    Write-MenuRefreshHint
     try { Add-AppExecutableToPath -Entry $built.Entry -Root $Root -Prompt }
     catch { Write-Warning "Could not add $appId to PATH: $($_.Exception.Message)" }
     Write-Host ''
@@ -1188,6 +1205,7 @@ function Invoke-InstallFromRecipe {
     Write-Host ''
     Write-Host "    installed $appId $($result.Version)" -ForegroundColor Green
     Write-Host "    registered in $ManifestPath" -ForegroundColor DarkGray
+    Write-MenuRefreshHint
 
     # A fresh install starts with empty data folders. Offer to bring in settings from a normal
     # install before the first launch.
@@ -1202,6 +1220,15 @@ function Invoke-Install {
     param($Manifest, [string]$Root)
     if (-not $Name) { throw "install needs a name or URL, e.g. $script:CommandName install orcaslicer" }
     $term = $Name[0]
+
+    if ($PortableApps -or $term -match '^portableapps/') {
+        if ($Bucket) { throw 'Choose either PortableApps.com or a Scoop bucket.' }
+        $apps = @(Find-AppDirectoryEntry -Term $term)
+        if (-not $apps.Count) { throw "No PortableApps.com listing matches '$term'. Use search -PortableApps to find the package." }
+        if ($apps.Count -gt 1) { throw "Several PortableApps.com listings match '$term'. Choose one from interactive search." }
+        Invoke-InstallPortableAppsPackage -Root $Root -Listing $apps[0]
+        return
+    }
 
     if ($term -match '^https?://') {
         if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
@@ -1220,6 +1247,68 @@ function Invoke-Install {
     $chosen = Select-ScoopManifest -Term $term
     if (-not $chosen) { return }
     Invoke-InstallFromManifest -Manifest $Manifest -Root $Root -Chosen $chosen
+}
+
+function Invoke-InstallPortableAppsPackage {
+    param([string]$Root, $Listing)
+
+    if ($Id -or $PackageVersion) { throw 'The official installer supplies the app ID and version.' }
+    $installer = Get-PortableAppsInstallerInfo -Package $Listing -TimeoutSec $TimeoutSec
+    $existing = @(Get-ChildItem -LiteralPath $Root -Directory | ForEach-Object {
+        Get-InstalledPortableAppsPackage -Folder $_.FullName
+    } | Where-Object AppId -eq $installer.AppId)
+    if ($existing.Count -or (Test-Path -LiteralPath (Join-Path $Root $installer.AppId))) {
+        throw "'$($installer.AppId)' already has an app folder here. Use the PortableApps.com Platform to update installed packages."
+    }
+
+    Write-Head "install $($Listing.Name) $($installer.Version)"
+    Write-Host "    installer  $($installer.FileName)"
+    Write-Host "    into       $Root"
+    Write-Host "    SHA256     $($installer.Sha256)"
+    Write-Host "    app page   $($Listing.Url)"
+    $localPath = if ($Package) {
+        $localFile = Get-Item -LiteralPath $Package
+        if ($localFile.PSIsContainer -or $localFile.Extension -ne '.exe') { throw 'Supply the downloaded .paf.exe with -Package.' }
+        if ((Get-FileHash -LiteralPath $localFile.FullName -Algorithm SHA256).Hash -ne $installer.Sha256) {
+            throw 'The supplied installer does not match the SHA-256 published for this listing.'
+        }
+        $localFile.FullName
+    }
+    if ($localPath) { Write-Host "    package    $localPath" }
+    if ($DryRun) { Write-Host '    -DryRun: installer was not launched.' -ForegroundColor DarkGray; return }
+    if (-not (Confirm-Action 'Run the official PortableApps installer?')) { return }
+
+    if (-not $localPath) {
+        $downloadUrl = Get-PortableAppsInstallerUrl -Installer $installer -TimeoutSec $TimeoutSec
+        $localPath = Invoke-PackageDownload -Url $downloadUrl -CacheDir (Join-Path $CacheDir "portableapps\$($installer.Sha256)") `
+                         -ExpectedSha256 $installer.Sha256 -TimeoutSec $dlTimeoutSec
+    }
+
+    # /DESTINATION accepts the parent directory with a trailing backslash. The PAF installer
+    # appends its own package folder and presents the normal wizard.
+    $destination = '/DESTINATION="{0}\"' -f $Root.TrimEnd('\')
+    $process = Start-Process -FilePath $localPath -ArgumentList $destination -PassThru
+    try {
+        # The installer can launch the installed app when it exits.
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+    if ($exitCode -ne 0) {
+        Write-Warning "The installer exited with code $exitCode. Installation was not confirmed."
+        return
+    }
+
+    $installed = Get-ChildItem -LiteralPath $Root -Directory | ForEach-Object {
+        Get-InstalledPortableAppsPackage -Folder $_.FullName
+    } | Where-Object AppId -eq $installer.AppId | Select-Object -First 1
+    if ($installed) {
+        Write-Host "    installed $($installed.Name) $($installed.DisplayVersion) in $($installed.Folder)" -ForegroundColor Green
+        Write-MenuRefreshHint
+    } else {
+        Write-Warning "The installer finished, but '$($installer.AppId)' was not found in $Root. Check the destination shown by the installer."
+    }
 }
 
 function Invoke-InstallFromManifest {
@@ -1259,6 +1348,7 @@ function Invoke-InstallFromManifest {
     Write-Host ''
     Write-Host "    installed $appId $($result.Version)" -ForegroundColor Green
     Write-Host "    registered in $ManifestPath" -ForegroundColor DarkGray
+    Write-MenuRefreshHint
     try { Add-AppExecutableToPath -Entry $entry -Root $Root -Prompt }
     catch { Write-Warning "Could not add $appId to PATH: $($_.Exception.Message)" }
     Write-Host ''
@@ -2214,7 +2304,7 @@ function Invoke-Help {
         @('info <app>',            'Alias for show'),
         @('explain <url>',         'Show what would be inferred from a URL, and test it live'),
         @('adopt <app> [source]',  'Register an existing folder or apply a recipe to a managed app'),
-        @('install <source>',     'Install an app from a recipe, Scoop manifest, or URL'),
+        @('install <source>',     'Install from a recipe, Scoop manifest, URL, or portableapps/<name>'),
         @('path <app> [-Path <dir>]', 'Add or remove app directories from user PATH'),
         @('update [app]',          'Review unmanaged folders and check for updates, prompting per app'),
         @('remove <app>',          'Uninstall an app and stop managing it'),
@@ -2233,7 +2323,7 @@ function Invoke-Help {
     Write-Host '             -PortableApps limits search and show to the PortableApps.com App Directory' -ForegroundColor DarkGray
     Write-Host '             -Interactive opens the search result picker' -ForegroundColor DarkGray
     Write-Host '             -WatchUrl <page> -VersionPattern <regex> -Preserve a,b -DisplayName <s> -SelfManaged' -ForegroundColor DarkGray
-    Write-Host '             -Package <path> [-PackageVersion <version>] (guided sources)' -ForegroundColor DarkGray
+    Write-Host '             -Package <path> (guided or PortableApps installer), -PackageVersion <version> (guided)' -ForegroundColor DarkGray
     Write-Host '             -PortableAppsRoot <path> -DataDir <path> -TimeoutSec <n> -StaleDays <n>' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '    Recipes and your settings:' -ForegroundColor White

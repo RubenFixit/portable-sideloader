@@ -98,3 +98,75 @@ function Get-InstalledPortableAppsPackage {
         Description    = Get-Prop $details 'Description'
     }
 }
+
+function Get-PortableAppsPageLinks {
+    param([string]$Html, [string]$Path)
+
+    $baseUri = [uri]'https://portableapps.com'
+    $anchor = [regex]'(?is)<a\b[^>]*\bhref\s*=\s*(?<quote>["''])(?<href>.*?)\k<quote>'
+    foreach ($link in $anchor.Matches($Html)) {
+        $href = [Net.WebUtility]::HtmlDecode($link.Groups['href'].Value).Trim()
+        $uri = $null
+        if (-not [uri]::TryCreate($baseUri, $href, [ref]$uri) -or $uri.Scheme -ne 'https' -or
+            $uri.Host -ne $baseUri.Host -or $uri.AbsolutePath.TrimEnd('/') -ne $Path) { continue }
+
+        $parameters = @{}
+        foreach ($part in ($uri.Query.TrimStart('?') -split '&')) {
+            $pair = $part -split '=', 2
+            if ($pair.Count -eq 2) {
+                $parameters[$pair[0]] = [Net.WebUtility]::UrlDecode($pair[1])
+            }
+        }
+        [pscustomobject]@{ Uri = $uri; Parameters = $parameters }
+    }
+}
+
+function Get-PortableAppsInstallerInfo {
+    param($Package, [int]$TimeoutSec)
+
+    $page = [uri]$Package.Url
+    if ($page.Scheme -ne 'https' -or $page.Host -ne 'portableapps.com' -or
+        $page.AbsolutePath -notmatch '^/apps/[a-z0-9_-]+/[a-z0-9_-]+/?$') {
+        throw "Invalid PortableApps package page: $page"
+    }
+
+    $html = (Invoke-WebRequest -Uri $page -UseBasicParsing -Headers (Get-RequestHeaders) -TimeoutSec $TimeoutSec).Content
+    # The public Antivirus Scan link pairs the default installer with its exact SHA-256.
+    # Match that filename to the public download button to avoid selecting a legacy build.
+    $checksums = @(Get-PortableAppsPageLinks -Html $html -Path '/support/antivirus')
+    $downloads = @(Get-PortableAppsPageLinks -Html $html -Path '/downloading')
+    foreach ($download in $downloads) {
+        $file = Get-Prop $download.Parameters 'f'
+        $appId = Get-Prop $download.Parameters 'a'
+        if ($file -notmatch '^[a-z0-9][a-z0-9._+ -]*\.paf\.exe$' -or
+            $appId -notmatch '^[a-z0-9][a-z0-9._+-]*$' -or $appId -in 'CommonFiles', 'PortableApps.com') { continue }
+        $checksum = $checksums | Where-Object {
+            (Get-Prop $_.Parameters 'f') -eq $file -and (Get-Prop $_.Parameters 'a') -eq $appId -and
+            (Get-Prop $_.Parameters 'h') -match '^[a-f0-9]{64}$'
+        } | Select-Object -First 1
+        if ($checksum) {
+            return [pscustomobject]@{
+                AppId       = $appId
+                FileName    = $file
+                Sha256      = $checksum.Parameters['h']
+                Version     = Get-Prop $checksum.Parameters 'v'
+                LandingPage = $download.Uri
+            }
+        }
+    }
+    throw "Could not verify the public installer and SHA-256 for $($Package.Name). See $($Package.Url)."
+}
+
+function Get-PortableAppsInstallerUrl {
+    param($Installer, [int]$TimeoutSec)
+
+    $html = (Invoke-WebRequest -Uri $Installer.LandingPage -UseBasicParsing -Headers (Get-RequestHeaders) -TimeoutSec $TimeoutSec).Content
+    $link = Get-PortableAppsPageLinks -Html $html -Path '/redir2' | Where-Object {
+        (Get-Prop $_.Parameters 'f') -eq $Installer.FileName -and (Get-Prop $_.Parameters 'a') -eq $Installer.AppId
+    } | Select-Object -First 1
+    if (-not $link) {
+        throw "No verifiable direct link on $($Installer.LandingPage). Download the installer there and pass it with -Package."
+    }
+    # Pass the public link to the shared downloader with its published filename.
+    return "$($link.Uri.AbsoluteUri)#/$($Installer.FileName)"
+}
