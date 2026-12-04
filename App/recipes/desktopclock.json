@@ -1,0 +1,9 @@
+{
+  "name": "DesktopClock",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "desktopclock" },
+  "exe": "DesktopClock.exe",
+  "preserve": ["DesktopClock.settings"],
+  "category": "Utilities",
+  "notes": "DesktopClock keeps its settings in a .settings file named after the executable, next to it (DesktopClock.settings), so it runs portably without setup. A copy of the program under another name keeps its own settings file, which isn't preserved unless you add it."
+}

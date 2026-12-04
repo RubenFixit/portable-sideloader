@@ -1,0 +1,9 @@
+{
+  "name": "Letos",
+  "provider": "scoop",
+  "source": { "bucket": "Extras", "manifest": "letos" },
+  "exe": "letos.exe",
+  "preserve": ["letos-cfg"],
+  "category": "Development",
+  "notes": "Letos, formerly SQLiteStudio, runs in portable mode when a letos-cfg folder exists next to letos.exe. It then keeps its configuration there and doesn't touch the registry or %LOCALAPPDATA%."
+}

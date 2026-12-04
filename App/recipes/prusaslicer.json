@@ -1,0 +1,8 @@
+{
+  "name": "PrusaSlicer",
+  "provider": "scoop",
+  "source": { "bucket": "Extras", "manifest": "prusaslicer" },
+  "exe": "prusa-slicer.exe",
+  "category": "Development",
+  "notes": "PrusaSlicer has no portable mode. It keeps settings and printer, filament and print profiles in %APPDATA%\\PrusaSlicer on each computer, unless it is started with --datadir <folder>."
+}

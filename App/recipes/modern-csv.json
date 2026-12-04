@@ -1,0 +1,9 @@
+{
+  "name": "Modern CSV",
+  "provider": "scoop",
+  "source": { "bucket": "RubenFixit", "manifest": "modern-csv" },
+  "exe": "Modern CSV.exe",
+  "preserve": ["config"],
+  "category": "Office",
+  "notes": "The portable build of Modern CSV keeps its settings, shortcuts and saved SQL queries in a config folder next to Modern CSV.exe. It writes only a disposable image cache to %LOCALAPPDATA%\\Modern CSV."
+}

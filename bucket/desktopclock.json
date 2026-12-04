@@ -1,0 +1,20 @@
+{
+  "version": "5.7.0",
+  "description": "Digital clock widget for the Windows desktop",
+  "homepage": "https://github.com/danielchalmers/DesktopClock",
+  "license": "MIT",
+  "url": "https://github.com/danielchalmers/DesktopClock/releases/download/v5.7.0/DesktopClock-5.7.0-x64.zip",
+  "hash": "1b2b664916e673ce4ef1fe0768c11e28a08451624c0d0b5e621234893f893529",
+  "shortcuts": [
+    [
+      "DesktopClock.exe",
+      "DesktopClock"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/danielchalmers/DesktopClock"
+  },
+  "autoupdate": {
+    "url": "https://github.com/danielchalmers/DesktopClock/releases/download/v$version/DesktopClock-$version-x64.zip"
+  }
+}

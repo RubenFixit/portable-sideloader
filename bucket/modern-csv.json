@@ -1,0 +1,22 @@
+{
+  "version": "3.0.1",
+  "description": "CSV editor and viewer for large files",
+  "homepage": "https://www.moderncsv.com/",
+  "license": "Shareware",
+  "url": "https://www.moderncsv.com/release/ModernCSV-Win-v3.0.1.zip",
+  "hash": "adc0f0d6523704bfaea4162ef3430d2d8b24fe489c19ec8bc63b5593e4110815",
+  "extract_dir": "Modern CSV",
+  "shortcuts": [
+    [
+      "Modern CSV.exe",
+      "Modern CSV"
+    ]
+  ],
+  "checkver": {
+    "url": "https://www.moderncsv.com/download/",
+    "regex": "Version ([\\d.]+)</h2>"
+  },
+  "autoupdate": {
+    "url": "https://www.moderncsv.com/release/ModernCSV-Win-v$version.zip"
+  }
+}
