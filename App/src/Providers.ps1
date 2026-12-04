@@ -82,6 +82,9 @@ function Get-LatestFromScoop {
         Hash    = @($hash) | Select-Object -First 1
         Persist = $persist
         Origin  = "scoop:$bucketName/$manifest"
+        Homepage = Get-Prop $m 'homepage'
+        Description = Get-Prop $m 'description'
+        License = Get-Prop (Get-Prop $m 'license') 'identifier' (Get-Prop $m 'license')
     }
 }
 

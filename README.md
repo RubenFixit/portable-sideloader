@@ -37,13 +37,18 @@ When no PortableApps root is configured, sideloader infers it from this layout: 
 
 ## Usage
 
-One entry point for every command.
+One entry point for every command. `find` is an alias for `search`, and `info` is an alias for `show`.
 
 ```powershell
 cd App
 .\sideload.ps1 ls                    # app folders, installed versions, and who manages them
-.\sideload.ps1 search slicer         # find an installable app in recipes and buckets
-.\sideload.ps1 show OrcaSlicer       # full detail, including the upstream version
+.\sideload.ps1 search slicer         # search recipes, Scoop, and the PortableApps.com App Directory
+.\sideload.ps1 search 7-zip -PortableApps  # search only the PortableApps.com App Directory
+.\sideload.ps1 show OrcaSlicer       # managed app details, including the upstream version
+.\sideload.ps1 show 7-ZipPortable    # local PortableApps package details
+.\sideload.ps1 show 7-zip_portable -PortableApps  # available PortableApps package
+.\sideload.ps1 show Main/git         # available Scoop package
+.\sideload.ps1 show recipe/orcaslicer # portable setup and available version
 .\sideload.ps1 explain <url>         # show what a URL infers to, and test it live
 .\sideload.ps1 adopt git Main/git     # register an existing folder using a Scoop manifest
 .\sideload.ps1 adopt OrcaSlicer       # review a source or apply a recipe
@@ -66,6 +71,10 @@ Useful flags: `-DryRun`, `-Yes`, `-AddToPath`, `-Remove`, `-KeepData`, `-NoBacku
 ### Apps already in your PortableApps folder
 
 `ls` labels apps as **PortableSideloader**, **PortableApps.com**, or **Unmanaged**. It uses the local registry for PortableSideloader apps and `App\AppInfo\appinfo.ini` to recognize PortableApps-format folders. Discovery skips the Platform's shared `CommonFiles` folder. Update official packages from the PortableApps.com Platform.
+
+`search <name> -PortableApps` searches the public [PortableApps.com App Directory](https://portableapps.com/apps). Results link to the official app pages, where you can get the installer. Use `-Refresh` to refresh the cached directory. For a package already on disk, `show <folder>` reads its details without an internet lookup. You can also use the package's AppID. If multiple copies share that ID, use their folder names to select a specific copy.
+
+Each search result includes a `show` command for inspecting that package before installing it. Use `show recipe/<name>`, `show <bucket>/<manifest>`, or `show <directory-name> -PortableApps` to select a source directly. With an unqualified name, `show` checks installed apps first and lists the source choices if several available packages match exactly.
 
 `adopt <folder> [source]` registers a folder you already have. The source can be a recipe name, a Scoop manifest such as `Main/git`, or a direct download URL. Omit it to review a suggested source or choose one yourself. For a Scoop manifest, PortableSideloader shows the download and the paths the manifest keeps before you register. If you add paths, it saves the combined list in your app settings. When `install` finds an existing folder, it warns you and opens the adoption workflow with the selected source.
 
@@ -410,7 +419,7 @@ Silent failure is this design's main weakness: a broken regex looks exactly like
 ## Roadmap
 
 - [x] `scoop` / `github` / `url` providers
-- [x] `ls` / `search` / `show` / `explain` / `add` / `install` / `update` / `remove`
+- [x] `ls` / `search` / `show` / `explain` / `adopt` / `install` / `update` / `remove`
 - [x] Download, hash verify, backup, atomic swap with data preservation
 - [x] Config-driven hosts, version patterns, buckets and paths
 - [x] Regex inference from a download URL
@@ -422,6 +431,14 @@ Silent failure is this design's main weakness: a broken regex looks exactly like
 - [x] `restore` for rolling back from backups
 - [x] `selfManaged` + `bump` for apps that update themselves
 - [ ] `[AppsRenamed]` / `[AppsHidden]` sync, same mechanism as categories
+
+### PortableApps.com support
+
+1. **Search and show.** Search the public PortableApps.com App Directory alongside recipes and Scoop manifests, with links to the official app pages. Read installed package details from `App\AppInfo\appinfo.ini`. Use the folder to distinguish installed copies that share an AppID.
+2. **Install, categorize, and remove.** Use the official `.paf.exe` installer for setup and the Platform's menu settings for categories. Preview the folder before removing a package and preserve its `Data` folder by default. Read app metadata directly from the package so there is no extra registry entry to maintain.
+3. **Review updates.** Keep using the Platform to apply updates. Explore a read-only version check if the public metadata supports it. Consider CLI upgrades if they make batch maintenance easier or benchmarks show a worthwhile speed gain. Measure catalog lookup, download, and install time separately.
+
+Keep PowerShell 5.1 and 7 support for this work. Revisit a compiled CLI if a standalone binary becomes a requirement or measurements show the runtime is limiting performance.
 
 ### On the launcher stub
 
