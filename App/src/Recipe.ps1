@@ -441,14 +441,14 @@ function Invoke-PendingMigrations {
         }
         $Mode = Read-MigrationMode
         if (-not $Mode) {
-            Write-Host "    skipped. To do this later: $script:CommandName recipe $id" -ForegroundColor DarkGray
+            Write-Host "    skipped. To do this later: $script:CommandName adopt '$id'" -ForegroundColor DarkGray
             return $false
         }
     }
 
     $process = Get-AppProcessName -Entry (Get-EffectiveEntry $Entry) -AppDir $appDir
     if (-not (Wait-AppClosed -ProcessName $process -Label $label)) {
-        if (-not $Yes) { Write-Host "    skipped. To do this later: $script:CommandName recipe $id" -ForegroundColor DarkGray }
+        if (-not $Yes) { Write-Host "    skipped. To do this later: $script:CommandName adopt '$id'" -ForegroundColor DarkGray }
         return $false
     }
 
@@ -491,7 +491,7 @@ function Invoke-RecipeOffer {
     $pending = @(Get-PendingMigrations -Recipe $Recipe -AppDir $appDir -Id $id)
     $adds    = @($cmp.Adds)
     $differs = @($cmp.Differs)
-    $skipLine = "    skipped. To do this later: $script:CommandName recipe $id"
+    $skipLine = "    skipped. To do this later: $script:CommandName adopt '$id' $($Recipe.Key)"
 
     Write-Host ''
     $useRecipe = $false

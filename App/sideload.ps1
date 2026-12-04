@@ -5,13 +5,13 @@
 
 .DESCRIPTION
     Commands:
-      ls                      List managed apps and their installed versions (offline).
+      ls                      List app folders, their managers, and installed versions.
       search <term>           Search the Scoop buckets for an installable app.
       show <app>              Everything known about one app, including the upstream version.
       install <name>          Add an app and install it into the PortableApps folder.
+      adopt <folder> [source] Register an existing folder or apply a recipe to a managed app.
       path <app>              Add or remove app directories from user PATH.
-      update [app]            Check for updates and apply them, prompting per app.
-      recipe <app> [recipe]   Apply a recipe's recommended portable setup to an installed app.
+      update [app]            Review unmanaged folders and check for updates, prompting per app.
       export <app> [recipe]   Save an app's settings as a recipe in Data\recipes\.
       self-update             Check and stage portable-sideloader itself (launcher preflight).
       bump <app> [version]    Record a version in .sideload.json without installing anything.
@@ -35,8 +35,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('ls', 'list', 'search', 'show', 'explain', 'add', 'install', 'path', 'update', 'self-update', 'remove',
-                 'categorize', 'hold', 'unhold', 'bump', 'restore', 'recipe', 'export', 'help')]
+    [ValidateSet('ls', 'list', 'search', 'show', 'explain', 'adopt', 'install', 'path', 'update', 'self-update', 'remove',
+                 'categorize', 'hold', 'unhold', 'bump', 'restore', 'export', 'help')]
     [string]   $Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -392,8 +392,15 @@ function Invoke-AppInstall {
         Write-Host "    preserving: $($preserve -join ', ')" -ForegroundColor DarkGray
     }
 
-    if ($IsUpdate) { Write-Host '    updating program files...' -ForegroundColor DarkGray }
-    $kept = Install-Payload -PayloadDir $payload -AppDir $appDir -Preserve $preserve
+    $kept = @()
+    if ($IsUpdate) {
+        Write-Host '    updating program files...' -ForegroundColor DarkGray
+        $kept = Install-Payload -PayloadDir $payload -AppDir $appDir -Preserve $preserve
+    } else {
+        # A fresh install must claim an empty destination even if it appeared during download.
+        New-Item -ItemType Directory -Path $appDir -ErrorAction Stop | Out-Null
+        Copy-DirectoryContent -Source $payload -Destination $appDir
+    }
 
     # Some apps only switch to portable mode when their data folder exists, so a fresh install
     # creates missing preserved folders. Entries with an extension are skipped: manifests also
@@ -431,49 +438,63 @@ function Invoke-AppInstall {
 
 #region commands --------------------------------------------------------------
 
+function Get-AppInventory {
+    param($Manifest, [string]$Root)
+    $registered = @{}
+    foreach ($entry in $Manifest.apps) {
+        $registered[$entry.id] = $true
+        [pscustomobject]@{ Id = $entry.id; Manager = 'PortableSideloader'; Entry = $entry; Directory = $null }
+    }
+    foreach ($folder in Get-ChildItem -LiteralPath $Root -Directory) {
+        if ($folder.Name -eq 'CommonFiles' -or $registered.ContainsKey($folder.Name)) { continue }
+        $manager = if ($folder.Name -eq 'PortableApps.com' -or
+            (Test-Path -LiteralPath (Join-Path $folder.FullName 'App\AppInfo\appinfo.ini') -PathType Leaf)) {
+            'PortableApps.com'
+        } else {
+            'Unmanaged'
+        }
+        [pscustomobject]@{ Id = $folder.Name; Manager = $manager; Entry = $null; Directory = $folder.FullName }
+    }
+}
+
 function Invoke-Ls {
     param($Manifest, [string]$Root)
-    $all = @($Manifest.apps)
-    $entries = $all
-    if ($Name) { $entries = @($entries | Where-Object { $Name -contains $_.id }) }
+    $apps = @(Get-AppInventory -Manifest $Manifest -Root $Root | Where-Object {
+        -not $Name -or $Name -contains $_.Id
+    } | Sort-Object Id)
+    if ($apps.Count -eq 0) { Write-Head "No matching apps in $Root"; return }
 
-    if ($all.Count -eq 0) {
-        Write-Head 'no apps managed yet'
-        Write-Host '  Add one from a bucket, or straight from a download URL:' -ForegroundColor DarkGray
-        Write-Host ''
-        Write-Host "    $script:CommandName search slicer" -ForegroundColor White
-        Write-Host "    $script:CommandName install orcaslicer" -ForegroundColor White
-        Write-Host "    $script:CommandName install https://example.com/app-1.2.3.zip" -ForegroundColor White
-        Write-Host ''
-        Write-Host '  Already have folders in your PortableApps directory? Register one without' -ForegroundColor DarkGray
-        Write-Host '  downloading, then pull your existing menu categories in:' -ForegroundColor DarkGray
-        Write-Host ''
-        Write-Host "    $script:CommandName add <url> -Id <FolderName>" -ForegroundColor White
-        Write-Host "    $script:CommandName categorize -Import" -ForegroundColor White
-        Write-Host ''
-        return
-    }
-    if ($entries.Count -eq 0) { Write-Warning "No managed app matches: $($Name -join ', ')"; return }
-
-    Write-Head "$($entries.Count) managed app(s) in $Root"
-    $rows = @($entries | ForEach-Object { Get-AppRow -Entry $_ -Root $Root })
-    $w = ($rows | ForEach-Object { $_.App.Length } | Measure-Object -Maximum).Maximum
-
-    foreach ($r in $rows) {
-        $inst = if ($r.Installed) { $r.Installed } else { '-' }
-        if ($r.Heuristic) { $inst += '*' }
-        if ($inst.Length -gt 24) { $inst = $inst.Substring(0, 21) + '...' }
-        Write-Host ("  {0}  " -f $r.App.PadRight($w)) -NoNewline
-        Write-Host $inst.PadRight(26) -NoNewline -ForegroundColor Gray
-        Write-Host $r.Provider -NoNewline -ForegroundColor DarkCyan
-        if ($r.InstalledFrom -and -not $r.Installed) {
-            Write-Host "  ($($r.InstalledFrom))" -NoNewline -ForegroundColor DarkGray
+    Write-Head "$($apps.Count) app(s) in $Root"
+    $width = ($apps | ForEach-Object { $_.Id.Length } | Measure-Object -Maximum).Maximum
+    $heuristic = $false
+    $ignored = @(Get-Prop $Manifest 'ignoredUnmanaged')
+    Write-Host ('  {0}  {1}  {2}' -f 'App'.PadRight($width), 'Version'.PadRight(24), 'Managed by')
+    foreach ($app in $apps) {
+        $provider = ''
+        $detail = ''
+        if ($app.Entry) {
+            $row = Get-AppRow -Entry $app.Entry -Root $Root
+            $version = $row.Installed
+            $estimated = $row.Heuristic
+            $provider = " ($($row.Provider))"
+            if (-not $version) { $detail = "  ($($row.InstalledFrom))" }
+        } else {
+            $found = Get-InstalledVersion -AppDir $app.Directory -Name $app.Id
+            $version = Get-Prop $found 'Version'
+            $estimated = Get-Prop $found 'Heuristic' $false
+            if ($app.Manager -eq 'Unmanaged' -and $ignored -contains $app.Id) {
+                $detail = '  (ignored in update)'
+            }
         }
-        Write-Host ''
+        $inst = if ($version) { [string]$version } else { '-' }
+        if ($estimated) { $inst += '*'; $heuristic = $true }
+        if ($inst.Length -gt 24) { $inst = $inst.Substring(0, 21) + '...' }
+        Write-Host ('  {0}  {1}  {2}{3}{4}' -f $app.Id.PadRight($width), $inst.PadRight(24),
+            $app.Manager, $provider, $detail)
     }
     Write-Host ''
-    Write-Host '  * version read from an exe resource, not authoritative' -ForegroundColor DarkGray
-    Write-Host "  run '$script:CommandName update -DryRun' to compare against upstream" -ForegroundColor DarkGray
+    if ($heuristic) { Write-Host '  * estimated from the executable version' -ForegroundColor DarkGray }
+    Write-Host "  Run '$script:CommandName update' to review unmanaged apps and check for updates." -ForegroundColor DarkGray
     Write-Host ''
 }
 
@@ -562,7 +583,7 @@ function Invoke-Show {
             $available = Find-RecipeForEntry -Entry $entry
             if ($available) {
                 Write-Host ''
-                Write-Host "    a recommended portable setup is available: $script:CommandName recipe $($row.App)" -ForegroundColor Cyan
+                Write-Host "    a recommended portable setup is available: $script:CommandName adopt '$($row.App)'" -ForegroundColor Cyan
             }
         }
         Write-Host ''
@@ -612,37 +633,22 @@ function Invoke-Explain {
     Write-Host ''
 }
 
-function Invoke-Add {
-    <#
-        Registers an app without downloading anything - for folders already sitting in the
-        PortableApps directory. The next `update` will pick it up.
-    #>
-    param($Manifest, [string]$Root)
-    if (-not $Name) { throw "add needs a download URL, e.g. $script:CommandName add https://example.com/app-1.2.3.zip -Id MyApp" }
-    $url = $Name[0]
+function Test-InstallDestination {
+    param($Manifest, [string]$Root, [string]$AppId, [string]$Source, $Recipe, $PackageMatch)
 
-    $appId = if ($Id) { $Id } elseif ($Name.Count -gt 1) { $Name[1] } else {
-        throw 'add needs -Id to say which folder under the PortableApps root this app owns.'
+    $destination = Join-Path $Root $AppId
+    if (-not (Test-Path -LiteralPath $destination)) {
+        if (Get-ManagedApp -Manifest $Manifest -Id $AppId) {
+            throw "'$AppId' is already managed. Run $script:CommandName update '$AppId'."
+        }
+        return $true
     }
-    if (Get-ManagedApp -Manifest $Manifest -Id $appId) { throw "'$appId' is already managed." }
-
-    $built = New-AppEntryFromUrl -Url $url -Id $appId -Config $script:Cfg -DisplayName $DisplayName `
-                 -WatchUrl $WatchUrl -VersionPattern $VersionPattern -Preserve $Preserve
-    if ($Category) { $built.Entry | Add-Member -NotePropertyName 'category' -NotePropertyValue $Category -Force }
-    if ($SelfManaged) { $built.Entry | Add-Member -NotePropertyName 'selfManaged' -NotePropertyValue $true -Force }
-
-    Write-Head "add $appId"
-    Show-Inference -Inferred $built.Inferred -Url $url
-    Write-Host ''
-
-    if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
-    if (-not (Confirm-Action 'Register this app?' -DefaultYes)) { return }
-
-    $null = Add-ManagedApp -Manifest $Manifest -Entry $built.Entry
-    Save-AppManifest -Manifest $Manifest -Path $ManifestPath
-    Write-Host "    registered in $ManifestPath" -ForegroundColor Green
-    Write-Host "    run: $script:CommandName update $appId" -ForegroundColor DarkGray
-    Write-Host ''
+    Write-Warning "The destination already exists: $destination. Reviewing it for adoption."
+    if ($Package -or $PackageVersion) {
+        Write-Host "    After adoption, use update '$AppId' -Package <path> to import a guided package."
+    }
+    Invoke-Adopt -Manifest $Manifest -Root $Root -AppId $AppId -Source $Source -Recipe $Recipe -PackageMatch $PackageMatch
+    return $false
 }
 
 function Invoke-InstallFromUrl {
@@ -654,7 +660,7 @@ function Invoke-InstallFromUrl {
         ($base -replace '[-_.]?\d+([._-]\d+)*.*$', '') -replace '[^A-Za-z0-9._-]', ''
     }
     if (-not $appId) { throw 'Could not derive a folder name from the URL; pass -Id.' }
-    $existing = Get-ManagedApp -Manifest $Manifest -Id $appId
+    if (-not (Test-InstallDestination -Manifest $Manifest -Root $Root -AppId $appId -Source $Url)) { return }
 
     $built = New-AppEntryFromUrl -Url $Url -Id $appId -Config $script:Cfg -DisplayName $DisplayName `
                  -WatchUrl $WatchUrl -VersionPattern $VersionPattern -Preserve $Preserve
@@ -678,34 +684,6 @@ function Invoke-InstallFromUrl {
     }
     Write-Host "    into  $(Join-Path $Root $appId)"
     Write-Host ''
-
-    if ($existing) {
-        $existingDir = Get-AppFolder -Entry $existing -Root $Root
-        $baseline = if (Test-Path -LiteralPath $existingDir) {
-            Get-InstalledVersion -AppDir $existingDir -Name (Get-Prop $existing 'name' $appId) -Exe (Get-Prop $existing 'exe')
-        }
-        if ($baseline) {
-            throw "'$appId' is already managed. Use '$script:CommandName update $appId', or pass -Id to install under a different folder name."
-        }
-
-        Write-Host '    no installed baseline could be detected' -ForegroundColor Yellow
-        Write-Host '    a backup will be created before replacement' -ForegroundColor DarkGray
-        Write-Host ''
-        if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
-        if (-not (Confirm-Action "Replace the existing folder with $($up.Version)?")) { return }
-
-        try {
-            $result = Invoke-AppInstall -Entry $existing -Upstream $up -Root $Root -IsUpdate
-            Save-AppManifest -Manifest $Manifest -Path $ManifestPath
-            Write-Host "    overwritten $appId with $($result.Version)" -ForegroundColor Green
-            try { Add-AppExecutableToPath -Entry $existing -Root $Root -Prompt }
-            catch { Write-Warning "Could not add $appId to PATH: $($_.Exception.Message)" }
-        } catch {
-            Write-Host "    FAILED: $($_.Exception.Message)" -ForegroundColor Red
-        }
-        Write-Host ''
-        return
-    }
 
     if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
     if (-not (Confirm-Action 'Proceed?' -DefaultYes)) { return }
@@ -736,7 +714,7 @@ function Write-PreserveSummary {
     } elseif ($keep.Count -eq 0) {
         Write-Host '    keeps nothing across updates. If the app stores settings in its folder, pass -Preserve <folder>.' -ForegroundColor Yellow
     } elseif ($origin -eq 'apps.json') {
-        Write-Host "    keeps  $($keep -join ', ')  (from -Preserve)"
+        Write-Host "    keeps  $($keep -join ', ')  (from app settings)"
     } elseif ($origin) {
         Write-Host "    keeps  $($keep -join ', ')  (from the $origin)"
     } else {
@@ -815,7 +793,7 @@ function Invoke-GuidedPackageInstall {
     if ((Get-Prop $effective 'provider') -ne 'guided') { throw 'Local package import is only available for guided sources.' }
     $appDir = Get-AppFolder -Entry $Entry -Root $Root
     if (-not $IsUpdate -and (Test-Path -LiteralPath $appDir)) {
-        throw "The destination already exists: $appDir. Register the existing app and apply its recipe instead."
+        throw "The destination already exists: $appDir. Use adopt to register the existing folder."
     }
     $replaceExisting = $IsUpdate -and (Test-Path -LiteralPath $appDir -PathType Container)
     $stagingDir = Join-Path ([IO.Path]::GetTempPath()) ('sideload-guided-' + [guid]::NewGuid())
@@ -850,9 +828,7 @@ function Invoke-InstallFromRecipe {
     $display = Get-Prop $Recipe.Data 'name' $Recipe.Key
     $appId = if ($Id) { $Id } else { $display -replace '[^A-Za-z0-9._-]', '' }
     if (-not $appId) { $appId = $Recipe.Key }
-    if (Get-ManagedApp -Manifest $Manifest -Id $appId) {
-        throw "'$appId' is already managed. To give it this recipe's setup, run: $script:CommandName recipe $appId $($Recipe.Key)"
-    }
+    if (-not (Test-InstallDestination -Manifest $Manifest -Root $Root -AppId $appId -Recipe $Recipe)) { return }
 
     # The entry keeps only the link and the user's own overrides; the recipe supplies the rest.
     $entry = [pscustomobject]@{ id = $appId; recipe = $Recipe.Key }
@@ -923,50 +899,10 @@ function Invoke-Install {
     }
     if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
 
-    $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
-                 -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
-    $hits  = Find-BucketManifest -Index $index -Term $term -Bucket $Bucket
-    if ($hits.Count -eq 0) {
-        throw "No Scoop manifest matches '$term'. Add the app to apps.json by hand with the github or html provider."
-    }
-
-    $chosen = $hits[0]
-    if ($chosen.Name -ne $term -and $hits.Count -gt 1) {
-        Write-Head "'$term' is ambiguous"
-        foreach ($h in ($hits | Select-Object -First 10)) { Write-Host "    $($h.Name)  [$($h.Bucket)]" }
-        Write-Host ''
-        if (-not (Confirm-Action "Install '$($chosen.Name)' from $($chosen.Bucket)?")) { return }
-    }
-
+    $chosen = Select-ScoopManifest -Term $term
+    if (-not $chosen) { return }
     $appId = if ($Id) { $Id } else { $chosen.Name }
-    $existing = Get-ManagedApp -Manifest $Manifest -Id $appId
-    if ($existing) {
-        $existingRow = Get-AppRow -Entry $existing -Root $Root -Online
-        if ($existingRow.Status -ne 'NoBaseline') {
-            throw "'$appId' is already managed. Use '$script:CommandName update $appId', or pass -Id to install under a different folder name."
-        }
-        if (-not $existingRow.Upstream -or -not $existingRow.Upstream.Url) {
-            throw "'$appId' has no usable upstream download URL for a baseline overwrite."
-        }
-
-        Write-Head "overwrite $appId $($existingRow.Latest)"
-        Write-Host '    no installed baseline could be detected' -ForegroundColor Yellow
-        Write-Host "    existing folder: $(Join-Path $Root $appId)"
-        Write-Host '    a backup will be created before replacement' -ForegroundColor DarkGray
-        Write-Host ''
-        if ($DryRun) { Write-Host '    -DryRun: nothing written.' -ForegroundColor DarkGray; Write-Host ''; return }
-        if (-not (Confirm-Action "Replace the existing folder with $($existingRow.Latest)?")) { return }
-
-        try {
-            $result = Invoke-AppInstall -Entry $existing -Upstream $existingRow.Upstream -Root $Root -IsUpdate
-            Save-AppManifest -Manifest $Manifest -Path $ManifestPath
-            Write-Host "    overwritten $appId with $($result.Version)" -ForegroundColor Green
-        } catch {
-            Write-Host "    FAILED: $($_.Exception.Message)" -ForegroundColor Red
-        }
-        Write-Host ''
-        return
-    }
+    if (-not (Test-InstallDestination -Manifest $Manifest -Root $Root -AppId $appId -PackageMatch $chosen)) { return }
 
     $entry = [pscustomobject]@{
         id       = $appId
@@ -1023,6 +959,265 @@ function Invoke-Path {
     }
 }
 
+function Invoke-UnmanagedAppReview {
+    param($Manifest, $Inventory)
+
+    $ignored = @(Get-Prop $Manifest 'ignoredUnmanaged')
+    $apps = @($Inventory | Where-Object {
+        $_.Manager -eq 'Unmanaged' -and ($Name -or $ignored -notcontains $_.Id)
+    } | Sort-Object Id)
+    if ($apps.Count -eq 0) { return }
+
+    Write-Head "Unmanaged apps ($($apps.Count))"
+    if ($DryRun -or $Yes) {
+        foreach ($app in $apps) { Write-Host "  $($app.Id)" }
+        Write-Host "  Run '$script:CommandName update' interactively to review these apps." -ForegroundColor DarkGray
+        return
+    }
+
+    Write-Host '  Adopt an app to let PortableSideloader manage its updates.' -ForegroundColor DarkGray
+    Write-Host ''
+    foreach ($app in $apps) {
+        Write-Host "  $($app.Id)" -ForegroundColor Yellow
+        Write-Host '    [A] Adopt app  [S] Skip for now  [I] Do not ask again  [Q] Skip remaining'
+        $choice = ([string](Read-Host '    Choose an option [S]')).Trim()
+        try {
+            switch ($choice) {
+                'Q' { return }
+                'I' {
+                    if ($ignored -notcontains $app.Id) {
+                        $ignored = @($ignored | Where-Object { $_ }) + $app.Id
+                        $Manifest | Add-Member -NotePropertyName ignoredUnmanaged -NotePropertyValue $ignored -Force
+                        Save-AppManifest -Manifest $Manifest -Path $ManifestPath
+                    }
+                    Write-Host "    Ignored. Run update '$($app.Id)' to review it again." -ForegroundColor DarkGray
+                }
+                'A' { Invoke-UnmanagedAppSetup -Manifest $Manifest -App $app }
+                { $_ -in '', 'S' } { }
+                default { Write-Warning "Unknown option '$choice'. Skipping $($app.Id) for now." }
+            }
+        } catch {
+            Write-Warning "Could not finish reviewing $($app.Id): $($_.Exception.Message)"
+        }
+        Write-Host ''
+    }
+}
+
+function Invoke-UnmanagedAppSetup {
+    param($Manifest, $App)
+
+    $catalog = Get-AllRecipes
+    $key = $App.Id -replace '[^a-zA-Z0-9]', ''
+    $recipes = @($catalog.Values | Where-Object {
+        $key -and (($_.Key -replace '[^a-zA-Z0-9]', '') -eq $key -or
+            ((Get-Prop $_.Data 'name' '') -replace '[^a-zA-Z0-9]', '') -eq $key)
+    } | Sort-Object Key)
+
+    $recipe = $null
+    $package = $null
+    $index = $null
+    $recommended = $null
+    if ($recipes.Count -eq 1) {
+        $recipe = $recipes[0]
+        Write-Host "    Suggested setup: $(Get-Prop $recipe.Data 'name' $recipe.Key)"
+        $recommended = 'R'
+    } elseif ($recipes.Count -eq 0) {
+        try {
+            $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
+                         -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
+            $matchesByName = @($index | Where-Object { $_.Name -eq $App.Id -and (-not $Bucket -or $_.Bucket -eq $Bucket) })
+            if ($matchesByName.Count -eq 1) {
+                $package = $matchesByName[0]
+                Write-Host "    Suggested download: $($package.Bucket)/$($package.Name)"
+                $recommended = 'M'
+            }
+        } catch {
+            Write-Verbose "Could not look up a suggested download: $_"
+        }
+    }
+
+    if ($recommended) {
+        $answer = ([string](Read-Host '    [Enter] Review this source  [C] Choose another source  [S] Skip')).Trim()
+        if (-not $answer) {
+            Register-UnmanagedApp -Manifest $Manifest -App $App -Choice $recommended -Recipe $recipe -PackageMatch $package
+            return
+        }
+        if ($answer -ne 'C') { return }
+    } else {
+        Write-Host '    No single source found by folder name.'
+    }
+
+    if ($recipes.Count) { Write-Host "    Matching recipes: $($recipes.Key -join ', ')" }
+    Write-Host '    [R] Recipe (known portable setup)  [M] Manifest (Scoop package)  [U] URL (direct download)'
+    Write-Host '    Help: https://github.com/RubenFixit/portable-sideloader#apps-already-in-your-portableapps-folder' -ForegroundColor DarkGray
+    $choice = ([string](Read-Host '    Choose a source or press Enter to skip')).Trim()
+    if ($choice -in 'R', 'M', 'U') {
+        Register-UnmanagedApp -Manifest $Manifest -App $App -Choice $choice -Index $index
+    }
+}
+
+function Select-ScoopManifest {
+    param([string]$Term, [string]$AppId, $Index)
+
+    if (-not $Term) {
+        $Term = ([string](Read-Host "    Manifest name or bucket/name [$AppId]")).Trim()
+        if (-not $Term) { $Term = $AppId }
+    }
+    if ($Term.Contains('/')) {
+        if ($Term -notmatch '^(?<bucket>[^/]+)/(?<name>[a-zA-Z0-9._-]+)$') {
+            throw 'Enter a manifest in bucket/name form.'
+        }
+        if ($Bucket -and $Matches.bucket -ne $Bucket) { throw "The source '$Term' conflicts with -Bucket '$Bucket'." }
+        return [pscustomobject]@{ Bucket = $Matches.bucket; Name = $Matches.name }
+    }
+
+    if ($null -eq $Index) {
+        $Index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
+                     -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
+    }
+    $hits = Find-BucketManifest -Index $Index -Term ([WildcardPattern]::Escape($term)) -Bucket $Bucket
+    $exact = @($hits | Where-Object Name -eq $term)
+    if ($exact.Count) { $hits = $exact }
+    if ($hits.Count -eq 0) { throw "No Scoop manifest matches '$term'. Try a manifest name or bucket/name." }
+    if ($hits.Count -eq 1) { return $hits[0] }
+    if ($DryRun -or $Yes) { throw "Multiple manifests match '$Term'. Specify bucket/name." }
+
+    $shown = [Math]::Min($hits.Count, 10)
+    for ($i = 0; $i -lt $shown; $i++) {
+        Write-Host "    $($i + 1). $($hits[$i].Bucket)/$($hits[$i].Name)"
+    }
+    if ($hits.Count -gt $shown) { Write-Host '    Use bucket/name to select a match outside this list.' }
+    $answer = Read-Host '    Choose a manifest number (blank to cancel)'
+    if (-not $answer) { return }
+    $number = 0
+    if (-not [int]::TryParse($answer, [ref]$number) -or $number -lt 1 -or $number -gt $shown) {
+        throw 'Choose one of the listed manifest numbers.'
+    }
+    return $hits[$number - 1]
+}
+
+function Read-UnmanagedPreservePaths {
+    param([string]$Prompt)
+
+    $paths = [string](Read-Host $Prompt)
+    foreach ($path in $paths -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) {
+        if ([IO.Path]::IsPathRooted($path) -or $path -match '(^|[\\/])\.\.?([\\/]|$)|[:*?]') {
+            throw "Invalid relative preserve path: $path"
+        }
+        $path
+    }
+}
+
+function Register-UnmanagedApp {
+    param($Manifest, $App, [string]$Choice, $Recipe, $PackageMatch, $Index, [string]$Url)
+
+    $upstream = $null
+    $keep = @($Preserve | Where-Object { $_ })
+    if ($Choice -eq 'R') {
+        if (-not $Recipe) {
+            $key = ([string](Read-Host '    Recipe name (blank to cancel)')).Trim()
+            if (-not $key) { return }
+            $Recipe = Get-Recipe -Name $key
+            if (-not $Recipe) { throw "No recipe named '$key'." }
+        }
+        $entry = [pscustomobject]@{ id = $App.Id; recipe = $recipe.Key }
+        Write-Host "    Recipe: $($recipe.Key) ($($recipe.Origin), $($recipe.Data.provider))"
+    } elseif ($Choice -eq 'M') {
+        $manifestMatch = if ($PackageMatch) { $PackageMatch } else { Select-ScoopManifest -AppId $App.Id -Index $Index }
+        if (-not $manifestMatch) { return }
+        $entry = [pscustomobject]@{
+            id       = $App.Id
+            name     = $manifestMatch.Name
+            provider = 'scoop'
+            source   = [pscustomobject]@{ bucket = $manifestMatch.Bucket; manifest = $manifestMatch.Name }
+        }
+        $upstream = Resolve-Upstream -Entry $entry
+        if (-not $upstream.Version -or -not $upstream.Url) {
+            $detail = if ($upstream.Error) { $upstream.Error } else { 'no download URL' }
+            throw "Could not resolve $($manifestMatch.Bucket)/$($manifestMatch.Name): $detail"
+        }
+        Write-Host "    Manifest: $($manifestMatch.Bucket)/$($manifestMatch.Name) $($upstream.Version)"
+        Write-Host "    Download: $($upstream.Url)"
+        Write-PreserveSummary -Entry $entry -Upstream $upstream
+        if (-not $keep.Count -and -not ($DryRun -or $Yes)) {
+            $keep = @(Read-UnmanagedPreservePaths '    Additional paths to keep (relative, comma-separated, blank for none)')
+        }
+        if ($keep.Count) {
+            $preserve = Get-PreserveList -Entry $entry -Upstream $upstream
+            $keep = @($preserve + $keep | Select-Object -Unique)
+        }
+    } else {
+        if (-not $Url) { $Url = ([string](Read-Host '    Direct portable download URL (blank to cancel)')).Trim() }
+        if (-not $url) { return }
+        $uri = $null
+        if (-not [uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin 'http', 'https') {
+            throw 'Enter a direct HTTP or HTTPS download URL.'
+        }
+        if (-not $keep.Count -and -not ($DryRun -or $Yes)) {
+            $keep = @(Read-UnmanagedPreservePaths '    Paths to keep (relative, comma-separated, blank for none)')
+        }
+        $built = New-AppEntryFromUrl -Url $url -Id $App.Id -Config $script:Cfg `
+                     -WatchUrl $WatchUrl -VersionPattern $VersionPattern
+        $entry = $built.Entry
+        Show-Inference -Inferred $built.Inferred -Url $url
+    }
+
+    if ($DisplayName) { $entry | Add-Member -NotePropertyName name -NotePropertyValue $DisplayName -Force }
+    if ($Category) { $entry | Add-Member -NotePropertyName category -NotePropertyValue $Category }
+    if ($SelfManaged) { $entry | Add-Member -NotePropertyName selfManaged -NotePropertyValue $true }
+    if ($keep.Count) { $entry | Add-Member -NotePropertyName preserve -NotePropertyValue $keep }
+    if ($Choice -ne 'M' -or $keep.Count) {
+        Write-PreserveSummary -Entry $entry -Upstream $upstream
+    }
+    if ($DryRun) { Write-Host '    -DryRun: nothing registered.' -ForegroundColor DarkGray; return }
+    $action = if ($Command -eq 'update') { ' and check for updates' } else { '' }
+    if (-not (Confirm-Action "Register '$($App.Id)'${action}?")) { return }
+    $null = Add-ManagedApp -Manifest $Manifest -Entry $entry
+    Save-AppManifest -Manifest $Manifest -Path $ManifestPath
+    Write-Host '    Registered.' -ForegroundColor Green
+}
+
+function Invoke-Adopt {
+    param($Manifest, [string]$Root, [string]$AppId, [string]$Source, $Recipe, $PackageMatch)
+
+    if (-not $AppId -or $AppId -in '.', '..' -or $AppId -match '[\\/:]') {
+        throw "Specify an existing folder name, e.g. $script:CommandName adopt git Main/git."
+    }
+    $path = Join-Path $Root $AppId
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+        throw "Folder '$AppId' was not found. Use install to add a new app."
+    }
+    $folder = Get-Item -LiteralPath $path
+    $app = [pscustomobject]@{ Id = $folder.Name }
+    $entry = Get-ManagedApp -Manifest $Manifest -Id $app.Id
+    if ($entry -and (Test-SelfEntry $entry)) { throw "'$AppId' is PortableSideloader itself." }
+    if ($app.Id -in 'CommonFiles', 'PortableApps.com' -or
+        (-not $entry -and (Test-Path -LiteralPath (Join-Path $path 'App\AppInfo\appinfo.ini') -PathType Leaf))) {
+        throw "'$AppId' belongs to the PortableApps.com Platform."
+    }
+
+    $isUrl = $Source -match '^https?://'
+    if ($Source -and -not ($isUrl -or $Source.Contains('/') -or $Bucket)) { $Recipe = Get-Recipe -Name $Source }
+    Write-Head "adopt $($app.Id)"
+    if ($entry) {
+        if ($PackageMatch -or ($Source -and -not $Recipe)) {
+            throw "'$AppId' is already managed. Run $script:CommandName update '$AppId', or specify a recipe to apply."
+        }
+        Invoke-AdoptRecipe -Manifest $Manifest -Root $Root -Entry $entry -Recipe $Recipe
+    } elseif ($Recipe) {
+        Register-UnmanagedApp -Manifest $Manifest -App $app -Choice R -Recipe $Recipe
+    } elseif ($isUrl) {
+        Register-UnmanagedApp -Manifest $Manifest -App $app -Choice U -Url $Source
+    } elseif ($Source -or $PackageMatch) {
+        if (-not $PackageMatch) { $PackageMatch = Select-ScoopManifest -Term $Source }
+        if ($PackageMatch) { Register-UnmanagedApp -Manifest $Manifest -App $app -Choice M -PackageMatch $PackageMatch }
+    } elseif ($DryRun -or $Yes) {
+        throw 'Specify a source when using -DryRun or -Yes to adopt an unmanaged app.'
+    } else {
+        Invoke-UnmanagedAppSetup -Manifest $Manifest -App $app
+    }
+}
+
 function Invoke-Update {
     param($Manifest, [string]$Root)
 
@@ -1039,9 +1234,19 @@ function Invoke-Update {
         return
     }
 
-    $entries = @($Manifest.apps)
-    if ($Name) { $entries = @($entries | Where-Object { $Name -contains $_.id }) }
-    if ($entries.Count -eq 0) { throw 'No matching apps.' }
+    $inventory = @(Get-AppInventory -Manifest $Manifest -Root $Root | Where-Object {
+        -not $Name -or $Name -contains $_.Id
+    })
+    if ($Name -and $inventory.Count -eq 0) { throw 'No matching apps.' }
+    Invoke-UnmanagedAppReview -Manifest $Manifest -Inventory $inventory
+    foreach ($app in $inventory | Where-Object { $Name -and $_.Manager -eq 'PortableApps.com' }) {
+        Write-Host "  $($app.Id): check for updates in the PortableApps.com Platform."
+    }
+    $entries = @($Manifest.apps | Where-Object { -not $Name -or $Name -contains $_.id })
+    if ($entries.Count -eq 0) {
+        if ($inventory.Count -eq 0) { Write-Head "No apps found in $Root" }
+        return
+    }
 
     # Recipes first, so an app that takes one is checked with its new settings. Apps that don't
     # follow a recipe are offered a matching one; apps that do get any migration still pending.
@@ -1579,26 +1784,18 @@ function Invoke-Restore {
     Write-Host ''
 }
 
-function Invoke-Recipe {
+function Invoke-AdoptRecipe {
     <#
         Applies a recipe's recommended portable setup to an installed app: the same offer `update`
         makes, without waiting for an update. For an app that already follows a recipe, runs any
         migration still pending.
     #>
-    param($Manifest, [string]$Root)
-    if (-not $Name) { throw "recipe needs an app id, e.g. $script:CommandName recipe OrcaSlicer" }
+    param($Manifest, [string]$Root, $Entry, $Recipe)
 
-    $id = $Name[0]
-    $entry = Get-ManagedApp -Manifest $Manifest -Id $id
-    if (-not $entry) { throw "'$id' is not managed. Try: $script:CommandName ls" }
-    if (Test-SelfEntry $entry) { throw "'$id' is portable-sideloader itself; recipes don't apply to it." }
-    if (-not (Test-Path -LiteralPath (Join-Path $Root $id))) {
-        throw "'$id' folder not found: $(Join-Path $Root $id). Run '$script:CommandName update $id' to reinstall it first."
-    }
-
-    Write-Head "recipe $id"
+    $id = $entry.id
     $linked = Get-Prop $entry 'recipe'
     if ($linked) {
+        if ($Recipe -and $Recipe.Key -ne $linked) { throw "'$id' already follows '$linked'." }
         $recipe = Get-LinkedRecipe -Entry $entry
         if (-not $recipe) { throw "'$id' follows recipe '$linked', which no longer exists." }
         Write-Host "  $id already follows the recipe '$($recipe.Key)'."
@@ -1612,16 +1809,10 @@ function Invoke-Recipe {
         return
     }
 
-    $recipe = if ($Name.Count -gt 1) {
-        $named = Get-Recipe -Name $Name[1]
-        if (-not $named) { throw "No recipe named '$($Name[1])'. Try: $script:CommandName search $($Name[1])" }
-        $named
-    } else {
-        Find-RecipeForEntry -Entry $entry
-    }
+    if (-not $Recipe) { $Recipe = Find-RecipeForEntry -Entry $entry }
     if (-not $recipe) {
         Write-Host "  No recipe matches $id's download source." -ForegroundColor DarkGray
-        Write-Host "  Name one explicitly with '$script:CommandName recipe $id <recipe>', or create one with '$script:CommandName export $id'." -ForegroundColor DarkGray
+        Write-Host "  Specify a recipe with $script:CommandName adopt '$id' <recipe>, or run $script:CommandName update '$id'." -ForegroundColor DarkGray
         Write-Host ''
         return
     }
@@ -1691,21 +1882,20 @@ function Invoke-Help {
     $version = if (Test-Path -LiteralPath $versionPath) { (Get-Content -LiteralPath $versionPath -Raw).Trim() } else { 'unknown' }
     Write-Head "portable-sideloader $version"
     @(
-        @('ls',                    'List managed apps and installed versions (offline)'),
+        @('ls [app]',              'List app folders, their managers, and installed versions'),
         @('search <term>',         'Search the configured buckets for an installable app'),
         @('show <app>',            'Full detail for one app, including upstream version'),
         @('explain <url>',         'Show what would be inferred from a URL, and test it live'),
-        @('add <url> -Id <app>',   'Register an already-present folder, without downloading'),
-        @('install <name|url>',    'Add an app and install it into the PortableApps folder'),
+        @('adopt <app> [source]',  'Register an existing folder or apply a recipe to a managed app'),
+        @('install <source>',     'Install an app from a recipe, Scoop manifest, or URL'),
         @('path <app> [-Path <dir>]', 'Add or remove app directories from user PATH'),
-        @('update [app]',          'Check upstream and apply updates, prompting per app'),
+        @('update [app]',          'Review unmanaged folders and check for updates, prompting per app'),
         @('remove <app>',          'Uninstall an app and stop managing it'),
         @('categorize [-Import]',  'Sync apps.json categories with the Platform menu'),
         @('hold <app> -Reason x',  'Report updates for an app but never apply them'),
         @('unhold <app>',          'Stop holding an app'),
         @('bump <app> [version]',  'Record a version without installing anything (self-updating apps)'),
         @('restore <app> [stamp]', 'Roll back to a backup (-List to see them)'),
-        @('recipe <app> [recipe]', "Apply a recipe's recommended portable setup to an installed app"),
         @('export <app> [recipe]', "Save an app's settings as a recipe in Data\recipes\")
     ) | ForEach-Object {
         Write-Host ("    {0}  " -f $_[0].PadRight(22)) -NoNewline -ForegroundColor White
@@ -1746,7 +1936,12 @@ try {
         'search'                { Invoke-Search }
         'show'                  { Invoke-Show    -Manifest $manifest -Root $root }
         'explain'               { Invoke-Explain }
-        'add'                   { Invoke-Add     -Manifest $manifest -Root $root }
+        'adopt'                 {
+            if (-not $Name -or $Name.Count -gt 2) { throw "Use $script:CommandName adopt <folder> [source]." }
+            if ($Package -or $PackageVersion) { throw 'Use update <folder> -Package <path> after adoption to import a guided package.' }
+            $source = if ($Name.Count -eq 2) { $Name[1] }
+            Invoke-Adopt -Manifest $manifest -Root $root -AppId $Name[0] -Source $source
+        }
         'install'               { Invoke-Install -Manifest $manifest -Root $root }
         'path'                  { Invoke-Path    -Manifest $manifest -Root $root }
         'update'                { Invoke-Update  -Manifest $manifest -Root $root }
@@ -1757,7 +1952,6 @@ try {
         'hold'                  { Invoke-Hold    -Manifest $manifest -Root $root }
         'unhold'                { Invoke-Hold    -Manifest $manifest -Root $root -Off }
         'restore'               { Invoke-Restore -Manifest $manifest -Root $root }
-        'recipe'                { Invoke-Recipe  -Manifest $manifest -Root $root }
         'export'                { Invoke-Export  -Manifest $manifest -Root $root }
     }
 } catch {
