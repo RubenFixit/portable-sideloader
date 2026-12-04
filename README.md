@@ -43,10 +43,11 @@ One entry point for every command. `find` is an alias for `search`, and `info` i
 cd App
 .\sideload.ps1 ls                    # app folders, installed versions, and who manages them
 .\sideload.ps1 search slicer         # search recipes, Scoop, and the PortableApps.com App Directory
+.\sideload.ps1 find 7-zip -Interactive  # browse search results with the arrow keys
 .\sideload.ps1 search 7-zip -PortableApps  # search only the PortableApps.com App Directory
 .\sideload.ps1 show OrcaSlicer       # managed app details, including the upstream version
 .\sideload.ps1 show 7-ZipPortable    # local PortableApps package details
-.\sideload.ps1 show 7-zip_portable -PortableApps  # available PortableApps package
+.\sideload.ps1 show portableapps/7-zip_portable  # available PortableApps package
 .\sideload.ps1 show Main/git         # available Scoop package
 .\sideload.ps1 show recipe/orcaslicer # portable setup and available version
 .\sideload.ps1 explain <url>         # show what a URL infers to, and test it live
@@ -72,9 +73,13 @@ Useful flags: `-DryRun`, `-Yes`, `-AddToPath`, `-Remove`, `-KeepData`, `-NoBacku
 
 `ls` labels apps as **PortableSideloader**, **PortableApps.com**, or **Unmanaged**. It uses the local registry for PortableSideloader apps and `App\AppInfo\appinfo.ini` to recognize PortableApps-format folders. Discovery skips the Platform's shared `CommonFiles` folder. Update official packages from the PortableApps.com Platform.
 
-`search <name> -PortableApps` searches the public [PortableApps.com App Directory](https://portableapps.com/apps). Results link to the official app pages, where you can get the installer. Use `-Refresh` to refresh the cached directory. For a package already on disk, `show <folder>` reads its details without an internet lookup. You can also use the package's AppID. If multiple copies share that ID, use their folder names to select a specific copy.
+`search <name> -PortableApps` searches the public [PortableApps.com App Directory](https://portableapps.com/apps). Package details include the official app page, where you can get the installer. Use `-Refresh` to refresh the cached directory. For a package already on disk, `show <folder>` reads its details without an internet lookup. You can also use the package's AppID. If multiple copies share that ID, use their folder names to select a specific copy.
 
-Each search result includes a `show` command for inspecting that package before installing it. Use `show recipe/<name>`, `show <bucket>/<manifest>`, or `show <directory-name> -PortableApps` to select a source directly. With an unqualified name, `show` checks installed apps first and lists the source choices if several available packages match exactly.
+`search` and `find` list each app's name, source, and package ID. A `Scoop*` result has a recipe for the same bucket and manifest, and appears once when both match the search. Pass the ID to `show` or `info` to see package details and any matching recipes. With an unqualified name, `show` checks installed apps first and lists the source choices if several available packages match exactly.
+
+Add `-Interactive` to `search` or `find` to browse the same results in the same order. Use **Up/Down** to move, **Right** to open details, and **Left** to go back or exit from the results. **Enter**, **Esc**, and **Q** also work. The details view shows the full package ID if the result row is clipped. The picker uses a terminal that supports virtual terminal output. Redirected input or output uses the plain list.
+
+From either the result list or details, **C** copies the selected package ID and **B** opens the homepage, official app page, or install guide when available. **I** opens the normal install flow for a recipe or Scoop package. A Scoop package with one matching recipe uses that recipe. PortableApps.com catalog results link to their official app pages.
 
 `adopt <folder> [source]` registers a folder you already have. The source can be a recipe name, a Scoop manifest such as `Main/git`, or a direct download URL. Omit it to review a suggested source or choose one yourself. For a Scoop manifest, PortableSideloader shows the download and the paths the manifest keeps before you register. If you add paths, it saves the combined list in your app settings. When `install` finds an existing folder, it warns you and opens the adoption workflow with the selected source.
 

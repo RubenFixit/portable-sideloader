@@ -139,6 +139,29 @@ function Get-Recipe {
     return $null
 }
 
+function Get-RecipeScoopId {
+    param($Recipe)
+
+    if ((Get-Prop $Recipe.Data 'provider') -ne 'scoop') { return }
+    $source = Get-Prop $Recipe.Data 'source'
+    $bucket = Get-Prop $source 'bucket'
+    $manifest = Get-Prop $source 'manifest'
+    if ($bucket -and $manifest) { "$bucket/$manifest" }
+}
+
+function Get-ScoopRecipeIndex {
+    $recipes = Get-AllRecipes
+    $index = @{}
+    foreach ($key in ($recipes.Keys | Sort-Object)) {
+        $recipe = $recipes[$key]
+        $id = Get-RecipeScoopId -Recipe $recipe
+        if (-not $id) { continue }
+        if (-not $index.ContainsKey($id)) { $index[$id] = @() }
+        $index[$id] += $recipe
+    }
+    return $index
+}
+
 function Get-SourceKey {
     # A comparable form of a provider source. Sources are flat objects, so sorted name=value
     # pairs are enough. Case-insensitive, because bucket and manifest names are.

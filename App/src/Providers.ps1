@@ -119,6 +119,7 @@ function Get-LatestFromGitHub {
         Hash    = $hash
         Persist = @()
         Origin  = "github:$repo"
+        Homepage = "https://github.com/$repo"
     }
 }
 

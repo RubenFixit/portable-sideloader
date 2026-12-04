@@ -8,6 +8,7 @@ Instructions for AI coding agents working in this repository. The most common ta
 |---|---|
 | `App\sideload.ps1` | Entry point and commands. |
 | `App\src\*.ps1` | Modules. `Recipe.ps1` handles recipes, `Providers.ps1` resolves versions and downloads. |
+| `App\src\ConsolePicker.ps1` | Reusable arrow-key picker. Callers supply rows, optional actions, and a callback that returns detail fields. |
 | `App\recipes\` | Shipped recipes, one JSON file per app. |
 | `App\config.json` | Shipped defaults: buckets, host rules, version patterns, menu categories. |
 | `bucket\` | Scoop-compatible manifests for apps that have no manifest anywhere else. |

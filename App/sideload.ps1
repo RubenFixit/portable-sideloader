@@ -6,7 +6,7 @@
 .DESCRIPTION
     Commands:
       ls                      List app folders, their managers, and installed versions.
-      search <term>           Search recipes, Scoop buckets, and the PortableApps.com App Directory.
+      search <term>           Search recipes, Scoop, and PortableApps.com. Use -Interactive to browse.
       find <term>             Alias for search.
       show <app>              Show details for an installed app or an available package.
       info <app>              Alias for show.
@@ -80,6 +80,7 @@ param(
     [switch]   $NoBackup,
     [switch]   $Refresh,
     [switch]   $PortableApps,
+    [switch]   $Interactive,
     [switch]   $AddToPath,
     [switch]   $Remove,
     [switch]   $SelfManaged,
@@ -102,6 +103,7 @@ if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'config.json' }
 . (Join-Path $PSScriptRoot 'src\PlatformMenu.ps1')
 . (Join-Path $PSScriptRoot 'src\Path.ps1')
 . (Join-Path $PSScriptRoot 'src\Recipe.ps1')
+. (Join-Path $PSScriptRoot 'src\ConsolePicker.ps1')
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
@@ -171,13 +173,14 @@ function Resolve-Upstream {
             Version = Get-Prop $up 'Version'
             Url     = Get-Prop $up 'Url'
             Hash    = Get-Prop $up 'Hash'
+            Homepage = Get-Prop $up 'Homepage'
             Persist = @(Get-Prop $up 'Persist' @())
             Origin  = Get-Prop $up 'Origin' $provider
             Error   = if (Get-Prop $up 'Version') { '' } else { 'provider returned no version' }
         }
     } catch {
         return [pscustomobject]@{
-            Version = $null; Url = $null; Hash = $null; Persist = @()
+            Version = $null; Url = $null; Hash = $null; Homepage = $null; Persist = @()
             Origin = $provider; Error = $_.Exception.Message
         }
     }
@@ -507,83 +510,197 @@ function Get-AppDirectoryCatalog {
         -MaxAgeHours $bucketCacheHrs -TimeoutSec $TimeoutSec -Force:$Refresh
 }
 
-function Write-PortableAppsSearch {
+function Find-PortableAppsPackages {
     param([string]$Term)
 
     $catalog = @(Get-AppDirectoryCatalog)
     $normalized = $Term -replace '[^a-zA-Z0-9]', ''
-    $hits = @($catalog | Where-Object {
+    $catalog | Where-Object {
         $_.Name.IndexOf($Term, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
         $_.Slug.IndexOf($Term, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
         ($normalized -and ($_.Slug -replace '[-_]', '').IndexOf($normalized, [StringComparison]::OrdinalIgnoreCase) -ge 0)
-    } | Sort-Object Name, Url)
-
-    Write-Head "$($hits.Count) match(es) for '$Term' in the PortableApps.com App Directory"
-    foreach ($app in ($hits | Select-Object -First 40)) {
-        Write-Host "  $($app.Name)  $($app.Url)"
-        Write-Host "    $script:CommandName show $($app.Slug) -PortableApps" -ForegroundColor DarkGray
-    }
-    if ($hits.Count -gt 40) { Write-Host "  ... and $($hits.Count - 40) more" -ForegroundColor DarkGray }
-    Write-Host ''
+    } | Sort-Object Name, Url
 }
 
-function Invoke-Search {
-    if (-not $Name) { throw "search needs a term, e.g. $script:CommandName search slicer" }
-    $term  = $Name[0]
-    if ($PortableApps) {
-        if ($Bucket) { throw 'Choose either -PortableApps or -Bucket.' }
-        Write-PortableAppsSearch -Term $term
-        return
+function Get-SearchResults {
+    param([string]$Term)
+
+    $manifests = @()
+    $manifestIds = @{}
+    if (-not $PortableApps) {
+        try {
+            $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
+                         -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
+            $manifests = Find-BucketManifest -Index $index -Term $Term -Bucket $Bucket
+            foreach ($manifest in $manifests) { $manifestIds["$($manifest.Bucket)/$($manifest.Name)"] = $true }
+        } catch {
+            if ($Bucket) { throw }
+            Write-Warning "Could not search Scoop manifests: $($_.Exception.Message)"
+        }
     }
 
-    # Recipes come first: they carry a vetted portable setup, which a bare manifest doesn't.
-    $recipes = Get-AllRecipes
-    $recipeHits = @($recipes.Keys | Sort-Object | ForEach-Object { $recipes[$_] } | Where-Object {
-        $_.Key -like "*$term*" -or (Get-Prop $_.Data 'name' '') -like "*$term*"
-    })
-    if ($recipeHits.Count -gt 0 -and -not $Bucket) {
-        Write-Head "$($recipeHits.Count) recipe(s) for '$term'"
-        foreach ($r in $recipeHits) {
-            Write-Host ("  {0}  " -f $r.Key.PadRight(38)) -NoNewline
-            Write-Host "recipe ($($r.Origin))" -ForegroundColor Green
-            Write-Host "    $script:CommandName show recipe/$($r.Key)" -ForegroundColor DarkGray
+    if (-not ($PortableApps -or $Bucket)) {
+        $recipes = Get-AllRecipes
+        foreach ($key in ($recipes.Keys | Sort-Object)) {
+            $recipe = $recipes[$key]
+            $title = Get-Prop $recipe.Data 'name' $key
+            if ($key -like "*$Term*" -or $title -like "*$Term*") {
+                $sourceId = Get-RecipeScoopId -Recipe $recipe
+                if ($sourceId -and $manifestIds.ContainsKey($sourceId)) { continue }
+                [pscustomobject]@{ Name = $title; Source = 'Recipe'; SourceLabel = 'Recipe'; Id = "recipe/$key"; Data = $recipe }
+            }
         }
-        Write-Host ''
-        Write-Host "  a recipe installs with a recommended portable setup: $script:CommandName install $($recipeHits[0].Key)" -ForegroundColor DarkGray
     }
 
     if (-not $Bucket) {
-        try { Write-PortableAppsSearch -Term $term }
-        catch { Write-Warning "Could not search the PortableApps.com App Directory: $($_.Exception.Message)" }
+        try {
+            foreach ($app in (Find-PortableAppsPackages -Term $Term)) {
+                [pscustomobject]@{ Name = $app.Name; Source = 'PortableApps.com'; SourceLabel = 'PortableApps.com'; Id = "portableapps/$($app.Slug)"; Data = $app }
+            }
+        } catch {
+            if ($PortableApps) { throw }
+            Write-Warning "Could not search the PortableApps.com App Directory: $($_.Exception.Message)"
+        }
     }
 
-    $index = Get-BucketIndex -CachePath (Join-Path $CacheDir 'buckets.json') -Config $script:Cfg `
-                 -MaxAgeHours $bucketCacheHrs -Force:$Refresh -TimeoutSec $TimeoutSec
-    $hits  = Find-BucketManifest -Index $index -Term $term -Bucket $Bucket
+    if (-not $manifests.Count) { return }
+    $recipeIndex = Get-ScoopRecipeIndex
+    foreach ($manifest in $manifests) {
+        $id = "$($manifest.Bucket)/$($manifest.Name)"
+        $matching = $recipeIndex[$id]
+        $title = if ($matching -and $matching.Count -eq 1) { Get-Prop $matching[0].Data 'name' $manifest.Name }
+                 else { $manifest.Name }
+        $label = if ($matching) { 'Scoop*' } else { 'Scoop' }
+        [pscustomobject]@{
+            Name = $title; Source = 'Scoop'; SourceLabel = $label; Id = $id; Data = $manifest
+            MatchingRecipes = $matching
+        }
+    }
+}
 
-    Write-Head "$($hits.Count) match(es) for '$term' across $($index.Count) Scoop manifests"
-    if ($hits.Count -eq 0) {
-        Write-Host '  No Scoop manifest found. A direct download or GitHub source may be available.' -ForegroundColor DarkGray
-        Write-Host ''
-        return
+function Invoke-Search {
+    param($Manifest, [string]$Root)
+
+    if (-not $Name -or -not $Name[0].Trim()) { throw "search needs a term, e.g. $script:CommandName search slicer" }
+    if ($PortableApps -and $Bucket) { throw 'Choose either -PortableApps or -Bucket.' }
+
+    $term = $Name[0].Trim()
+    $results = @(Get-SearchResults -Term $term)
+    $recipeLegend = if ($results.Count -and $results.SourceLabel -contains 'Scoop*') { '* Recipe available' }
+    if ($Interactive -and $results.Count) {
+        $items = @(foreach ($result in $results) {
+            $color = switch ($result.Source) {
+                'Recipe'           { 'Green' }
+                'PortableApps.com' { 'Cyan' }
+                'Scoop'            { 'Yellow' }
+            }
+            [pscustomobject]@{
+                Text   = "[$($result.SourceLabel)] $($result.Name)  $($result.Id)"
+                Color  = $color
+                Result = $result
+                Actions = @(Get-SearchActions -Result $result -Manifest $Manifest -Root $Root)
+            }
+        })
+        $title = "Search: $term"
+        if ($recipeLegend) { $title += " | $recipeLegend" }
+        $browsed = Invoke-ConsolePicker -Title $title -Items $items -GetDetails {
+            param($Item)
+            Get-SearchResultDetails -Result $Item.Result
+        }
+        if ($browsed) { return }
     }
-    foreach ($h in ($hits | Select-Object -First 40)) {
-        Write-Host ("  {0}  " -f $h.Name.PadRight(38)) -NoNewline
-        Write-Host $h.Bucket -ForegroundColor DarkCyan
-        Write-Host "    $script:CommandName show $($h.Bucket)/$($h.Name)" -ForegroundColor DarkGray
+
+    Write-Head "$($results.Count) result(s) for '$term'"
+    if (-not $results.Count) { return }
+    $hint = 'Use show <package ID> for details, or rerun with -Interactive to browse.'
+    if ($recipeLegend) { $hint = "$recipeLegend. $hint" }
+    Write-Host "  $hint" -ForegroundColor DarkGray
+    $width = [Math]::Max(4, ($results | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum)
+    Write-Host ('  {0}  {1,-16}  {2}' -f 'Name'.PadRight($width), 'Source', 'Package ID')
+    foreach ($result in $results) {
+        Write-Host ('  {0}  {1,-16}  {2}' -f $result.Name.PadRight($width), $result.SourceLabel, $result.Id)
     }
-    if ($hits.Count -gt 40) { Write-Host "  ... and $($hits.Count - 40) more" -ForegroundColor DarkGray }
-    Write-Host ''
-    Write-Host "  install with: $script:CommandName install $($hits[0].Name)" -ForegroundColor DarkGray
     Write-Host ''
 }
 
-function Write-PackageDetails {
-    param([string]$Title, $Fields)
+function Get-SearchResultDetails {
+    param($Result)
 
-    Write-Head $Title
-    foreach ($key in $Fields.Keys) {
-        if ($Fields[$key]) { Write-Host ('    {0}  {1}' -f $key.PadRight(11), $Fields[$key]) }
+    $details = switch ($Result.Source) {
+        'Recipe'           { Get-RecipeDetails -Recipe $Result.Data }
+        'PortableApps.com' { Get-AppDirectoryPackageDetails -Package $Result.Data }
+        'Scoop'            { Get-ScoopPackageDetails -ManifestMatch $Result.Data }
+    }
+    # Show the full ID here even when the terminal clips the result row.
+    $details.Fields.Insert(0, 'Package ID', $Result.Id)
+    return $details
+}
+
+function Get-SearchActions {
+    param($Result, $Manifest, [string]$Root)
+
+    if ($Result.Source -in 'Recipe', 'Scoop') {
+        $recipe = if ($Result.Source -eq 'Recipe') { $Result.Data }
+                  elseif ($Result.MatchingRecipes -and $Result.MatchingRecipes.Count -eq 1) { $Result.MatchingRecipes[0] }
+        $label = if (-not $recipe) { 'Install manifest' }
+                 elseif ((Get-Prop $recipe.Data 'provider') -eq 'guided') { 'Install instructions' }
+                 else { 'Install with recipe' }
+        @{
+            Key        = 'I'
+            Label      = $label
+            ExitPicker = $true
+            Recipe     = $recipe
+            Package    = $Result.Data
+            Manifest   = $Manifest
+            Root       = $Root
+            Invoke     = {
+                param($Action)
+                if ($Action.Recipe) {
+                    Invoke-InstallFromRecipe -Manifest $Action.Manifest -Root $Action.Root -Recipe $Action.Recipe
+                } else {
+                    Invoke-InstallFromManifest -Manifest $Action.Manifest -Root $Action.Root -Chosen $Action.Package
+                }
+            }
+        }
+    }
+
+    @{
+        Key        = 'B'
+        Label      = 'Browse'
+        ExitPicker = $false
+        Result     = $Result
+        Invoke     = {
+            param($Action, $Details)
+            if (-not $Details) { $Details = Get-SearchResultDetails -Result $Action.Result }
+            foreach ($label in 'Homepage', 'App page', 'Guide') {
+                $uri = $null
+                if ([uri]::TryCreate([string]$Details.Fields[$label], [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -in 'http', 'https') {
+                    $null = Start-Process -FilePath $uri.AbsoluteUri
+                    return "Opened $($label.ToLowerInvariant())."
+                }
+            }
+            throw 'No homepage, app page, or guide is available for this result.'
+        }
+    }
+    @{
+        Key        = 'C'
+        Label      = 'Copy ID'
+        ExitPicker = $false
+        PackageId  = $Result.Id
+        Invoke     = {
+            param($Action)
+            $null = Set-Clipboard -Value $Action.PackageId
+            "Copied $($Action.PackageId)"
+        }
+    }
+}
+
+function Write-PackageDetails {
+    param($Details)
+
+    Write-Head $Details.Title
+    foreach ($key in $Details.Fields.Keys) {
+        if ($Details.Fields[$key]) { Write-Host ('    {0}  {1}' -f $key.PadRight(11), $Details.Fields[$key]) }
     }
     Write-Host ''
 }
@@ -591,84 +708,102 @@ function Write-PackageDetails {
 function Write-InstalledPortableAppsDetails {
     param($Package)
 
-    Write-PackageDetails -Title $Package.Name -Fields ([ordered]@{
-        'Format'     = 'PortableApps.com'
-        'AppID'      = $Package.AppId
-        'Folder'     = $Package.Folder
-        'Installed'  = $Package.DisplayVersion
-        'Package ver' = $Package.PackageVersion
-        'Launcher'   = $Package.Launcher
-        'Category'   = $Package.Category
-        'Publisher'  = $Package.Publisher
-        'Homepage'   = $Package.Homepage
-        'Description' = $Package.Description
-    })
+    Write-PackageDetails -Details @{
+        Title  = $Package.Name
+        Fields = [ordered]@{
+            'Format'      = 'PortableApps.com'
+            'AppID'       = $Package.AppId
+            'Folder'      = $Package.Folder
+            'Installed'   = $Package.DisplayVersion
+            'Package ver' = $Package.PackageVersion
+            'Launcher'    = $Package.Launcher
+            'Category'    = $Package.Category
+            'Publisher'   = $Package.Publisher
+            'Homepage'    = $Package.Homepage
+            'Description' = $Package.Description
+        }
+    }
 }
 
-function Write-RecipeDetails {
+function Get-RecipeDetails {
     param($Recipe)
 
     $data = $Recipe.Data
     $upstream = Resolve-Upstream -Entry $data
-    Write-PackageDetails -Title (Get-Prop $data 'name' $Recipe.Key) -Fields ([ordered]@{
-        'Recipe'      = "$($Recipe.Key)  [$($Recipe.Origin)]"
-        'Provider'    = Get-Prop $data 'provider'
-        'Version'     = $upstream.Version
-        'Download'    = $upstream.Url
-        'Guide'       = Get-Prop (Get-Prop $data 'source') 'guideUrl'
-        'SHA256'      = $upstream.Hash
-        'Preserves'   = (Get-PreserveList -Entry $data -Upstream $upstream) -join ', '
-        'Category'    = Get-Prop $data 'category'
-        'Notes'       = Get-Prop $data 'notes'
-        'Problem'     = $upstream.Error
-    })
+    @{
+        Title  = Get-Prop $data 'name' $Recipe.Key
+        Fields = [ordered]@{
+            'Recipe'    = "$($Recipe.Key)  [$($Recipe.Origin)]"
+            'Provider'  = Get-Prop $data 'provider'
+            'Version'   = $upstream.Version
+            'Download'  = $upstream.Url
+            'Homepage'  = $upstream.Homepage
+            'Guide'     = Get-Prop (Get-Prop $data 'source') 'guideUrl'
+            'SHA256'    = $upstream.Hash
+            'Preserves' = (Get-PreserveList -Entry $data -Upstream $upstream) -join ', '
+            'Category'  = Get-Prop $data 'category'
+            'Notes'     = Get-Prop $data 'notes'
+            'Problem'   = $upstream.Error
+        }
+    }
 }
 
-function Write-ScoopPackageDetails {
+function Get-ScoopPackageDetails {
     param($ManifestMatch)
 
     $source = @{ bucket = $ManifestMatch.Bucket; manifest = $ManifestMatch.Name }
     $package = Get-LatestFromScoop -Source $source -TimeoutSec $TimeoutSec
-    Write-PackageDetails -Title $ManifestMatch.Name -Fields ([ordered]@{
-        'Source'      = "Scoop ($($ManifestMatch.Bucket)/$($ManifestMatch.Name))"
-        'Description' = $package.Description
-        'Version'     = $package.Version
-        'Homepage'    = $package.Homepage
-        'License'     = $package.License
-        'Download'    = $package.Url
-        'SHA256'      = $package.Hash
-        'Persist'     = $package.Persist -join ', '
-    })
+    $id = "$($ManifestMatch.Bucket)/$($ManifestMatch.Name)"
+    $recipeIndex = Get-ScoopRecipeIndex
+    $matching = @($recipeIndex[$id] | Where-Object { $_ })
+    @{
+        Title  = $ManifestMatch.Name
+        Fields = [ordered]@{
+            'Source'      = "Scoop ($($ManifestMatch.Bucket)/$($ManifestMatch.Name))"
+            'Recipes'     = ($matching | ForEach-Object { "recipe/$($_.Key)" }) -join ', '
+            'Description' = $package.Description
+            'Version'     = $package.Version
+            'Homepage'    = $package.Homepage
+            'License'     = $package.License
+            'Download'    = $package.Url
+            'SHA256'      = $package.Hash
+            'Persist'     = $package.Persist -join ', '
+        }
+    }
 }
 
-function Write-AppDirectoryPackageDetails {
+function Get-AppDirectoryPackageDetails {
     param($Package)
 
-    Write-PackageDetails -Title $Package.Name -Fields ([ordered]@{
-        'Source'      = 'PortableApps.com App Directory'
-        'Description' = $Package.Description
-        'App page'    = $Package.Url
-    })
+    @{
+        Title  = $Package.Name
+        Fields = [ordered]@{
+            'Source'      = 'PortableApps.com App Directory'
+            'Description' = $Package.Description
+            'App page'    = $Package.Url
+        }
+    }
 }
 
 function Show-AvailablePackage {
     param([string]$Term)
 
-    if ($PortableApps) {
-        $apps = @(Get-AppDirectoryCatalog | Where-Object { $_.Slug -eq $Term -or $_.Name -eq $Term })
-        if (-not $apps.Count) { Write-Warning "No PortableApps.com entry matches '$Term'. Use search '$Term' -PortableApps."; return }
-        foreach ($app in $apps) { Write-AppDirectoryPackageDetails -Package $app }
+    if ($PortableApps -or $Term -match '^portableapps/') {
+        $query = $Term -replace '^portableapps/', ''
+        $apps = @(Get-AppDirectoryCatalog | Where-Object { $_.Slug -eq $query -or $_.Name -eq $query })
+        if (-not $apps.Count) { Write-Warning "No PortableApps.com entry matches '$query'. Use search '$query' -PortableApps."; return }
+        foreach ($app in $apps) { Write-PackageDetails -Details (Get-AppDirectoryPackageDetails -Package $app) }
         return
     }
     if ($Term -match '^recipe/(?<key>[^/]+)$') {
         $recipe = Get-Recipe -Name $Matches.key
         if (-not $recipe) { throw "No recipe matches '$Term'." }
-        Write-RecipeDetails -Recipe $recipe
+        Write-PackageDetails -Details (Get-RecipeDetails -Recipe $recipe)
         return
     }
     if ($Term.Contains('/') -or $Bucket) {
         $source = if ($Bucket -and -not $Term.Contains('/')) { "$Bucket/$Term" } else { $Term }
-        Write-ScoopPackageDetails -ManifestMatch (Select-ScoopManifest -Term $source)
+        Write-PackageDetails -Details (Get-ScoopPackageDetails -ManifestMatch (Select-ScoopManifest -Term $source))
         return
     }
 
@@ -690,9 +825,9 @@ function Show-AvailablePackage {
         if ($recipe) { Write-Host "  $script:CommandName show recipe/$($recipe.Key)" }
         foreach ($match in $manifests) { Write-Host "  $script:CommandName show $($match.Bucket)/$($match.Name)" }
         foreach ($app in $apps) { Write-Host "  $script:CommandName show $($app.Slug) -PortableApps" }
-    } elseif ($recipe) { Write-RecipeDetails -Recipe $recipe }
-    elseif ($manifests.Count) { Write-ScoopPackageDetails -ManifestMatch $manifests[0] }
-    elseif ($apps.Count) { Write-AppDirectoryPackageDetails -Package $apps[0] }
+    } elseif ($recipe) { Write-PackageDetails -Details (Get-RecipeDetails -Recipe $recipe) }
+    elseif ($manifests.Count) { Write-PackageDetails -Details (Get-ScoopPackageDetails -ManifestMatch $manifests[0]) }
+    elseif ($apps.Count) { Write-PackageDetails -Details (Get-AppDirectoryPackageDetails -Package $apps[0]) }
     else { Write-Warning "No installed app or exact package match for '$Term'. Use search '$Term'." }
 }
 
@@ -1084,6 +1219,13 @@ function Invoke-Install {
 
     $chosen = Select-ScoopManifest -Term $term
     if (-not $chosen) { return }
+    Invoke-InstallFromManifest -Manifest $Manifest -Root $Root -Chosen $chosen
+}
+
+function Invoke-InstallFromManifest {
+    param($Manifest, [string]$Root, $Chosen)
+
+    if ($Package -or $PackageVersion) { throw 'Package options require a guided recipe.' }
     $appId = if ($Id) { $Id } else { $chosen.Name }
     if (-not (Test-InstallDestination -Manifest $Manifest -Root $Root -AppId $appId -PackageMatch $chosen)) { return }
 
@@ -2089,6 +2231,7 @@ function Invoke-Help {
     Write-Host ''
     Write-Host '    Options: -DryRun -Yes -AddToPath -Remove -Path <dir> -KeepData -NoBackup -Refresh -Bucket <b> -Id <folder>' -ForegroundColor DarkGray
     Write-Host '             -PortableApps limits search and show to the PortableApps.com App Directory' -ForegroundColor DarkGray
+    Write-Host '             -Interactive opens the search result picker' -ForegroundColor DarkGray
     Write-Host '             -WatchUrl <page> -VersionPattern <regex> -Preserve a,b -DisplayName <s> -SelfManaged' -ForegroundColor DarkGray
     Write-Host '             -Package <path> [-PackageVersion <version>] (guided sources)' -ForegroundColor DarkGray
     Write-Host '             -PortableAppsRoot <path> -DataDir <path> -TimeoutSec <n> -StaleDays <n>' -ForegroundColor DarkGray
@@ -2119,7 +2262,7 @@ $root = Resolve-PortableAppsRoot -Explicit $PortableAppsRoot -FromManifest $root
 try {
     switch ($Command) {
         { $_ -in 'ls', 'list' } { Invoke-Ls      -Manifest $manifest -Root $root }
-        { $_ -in 'search', 'find' } { Invoke-Search }
+        { $_ -in 'search', 'find' } { Invoke-Search -Manifest $manifest -Root $root }
         { $_ -in 'show', 'info' }   { Invoke-Show -Manifest $manifest -Root $root }
         'explain'               { Invoke-Explain }
         'adopt'                 {
