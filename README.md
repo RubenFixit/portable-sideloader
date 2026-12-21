@@ -250,6 +250,10 @@ It exists for three reasons, none of them cosmetic:
 
 1. **The Platform launches executables, never `.ps1` files.** You need a stub regardless of how the code is organised, which is why keeping everything behind one script costs nothing.
 2. **It applies a staged self-update before any script loads.** A running process can't overwrite its own files, so updates stage into `Data\update\` and get swapped in here — the one moment nothing holds them open. The stub can't overwrite *itself* either, so it renames itself to `.old` and drops the new one in; that takes effect on the next launch, and the `.old` is cleaned up then too.
+
+If an older launcher reports access denied under `App.replaced`, rename that folder to `App.replaced.backup` and retry `update`. That folder is a backup from an earlier swap. Leave `App` and `Data` in place.
+
+After a successful swap, the launcher removes its own old backups when Windows allows it. A later update retries cleanup for backups that are still locked.
 3. **It starts PowerShell with `-ExecutionPolicy Bypass`**, so a `.ps1` carrying Mark-of-the-Web from a GitHub download can't be blocked.
 
 With no arguments — how the Platform starts it — it runs `update`, then waits for a keypress so the summary is readable. With arguments it passes them straight through and doesn't pause, so `PortableSideloader.exe ls` behaves like the script. Exit codes propagate either way. `PortableSideloader.exe -V` and `--version` print the installed version without invoking PowerShell.

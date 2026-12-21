@@ -215,7 +215,11 @@ internal static class Launcher
     {
         string retired = live + ".replaced";
 
-        if (Directory.Exists(retired)) Directory.Delete(retired, true);
+        // A previous update may have left a backup that is still locked or inaccessible.
+        // Give this swap its own backup path so cleanup cannot block the update.
+        if (Directory.Exists(retired) || File.Exists(retired))
+            retired += "." + Guid.NewGuid().ToString("N");
+
         if (Directory.Exists(live)) Directory.Move(live, retired);
 
         try
@@ -229,7 +233,24 @@ internal static class Launcher
             throw;
         }
 
-        TryQuietly(() => Directory.Delete(retired, true));
+        TryQuietly(() => CleanupRetiredDirectories(live));
+    }
+
+    private static void CleanupRetiredDirectories(string live)
+    {
+        string backupName = Path.GetFileName(live) + ".replaced";
+        string prefix = backupName + ".";
+        foreach (string directory in Directory.GetDirectories(Path.GetDirectoryName(live), backupName + "*"))
+        {
+            string name = Path.GetFileName(directory);
+            Guid id;
+            if (string.Equals(name, backupName, StringComparison.OrdinalIgnoreCase) ||
+                (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                 Guid.TryParseExact(name.Substring(prefix.Length), "N", out id)))
+            {
+                TryQuietly(() => Directory.Delete(directory, true));
+            }
+        }
     }
 
     private static int RunScript(string script, string[] args)
